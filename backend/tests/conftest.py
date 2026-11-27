@@ -54,6 +54,25 @@ def _recreate_test_db():
 
     conn.close()
 
+    # Расширение pgvector живёт в конкретной БД, а не в кластере:
+    # CREATE DATABASE берёт шаблон template1, где vector нет. Без этого
+    # db.create_all() падает на колонке vector(1024) с UndefinedObject:
+    # type "vector" does not exist, и транзакция остаётся aborted —
+    # падает весь setup фикстуры.
+    # Подключаться нужно именно к новой БД: на соединении к 'postgres'
+    # расширение создалось бы в ней, а не в тестовой.
+    test_conn = psycopg2.connect(
+        host=host_port[0],
+        port=int(host_port[1]) if len(host_port) > 1 else 5432,
+        dbname=test_db_name,
+        user=user_pass[0],
+        password=user_pass[1]
+    )
+    test_conn.autocommit = True
+    with test_conn.cursor() as cur:
+        cur.execute('CREATE EXTENSION IF NOT EXISTS vector')
+    test_conn.close()
+
 
 @pytest.fixture(scope='session', autouse=True)
 def session_setup():
@@ -98,6 +117,19 @@ def reset_config():
     Config.RATE_LIMIT_MAX = 999999
     Config.RATE_LIMIT_WINDOW = 60
     yield
+
+
+@pytest.fixture
+def ctx(app):
+    """App context для работы с ORM вне запроса.
+
+    Общая фикстура: используется тестами RAG, которым нужен живой
+    app context (db.session не работает без него). Раньше она была
+    продублирована в трёх файлах — расхождение копий однажды дало бы
+    разное поведение в разных тестах.
+    """
+    with app.app_context():
+        yield app
 
 
 @pytest.fixture

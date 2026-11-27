@@ -1,0 +1,15 @@
+# ML-степ для RAG (Фаза 1+). Ставится ОТДЕЛЬНО от requirements.txt:
+#
+# torch — 200 МБ в CPU-сборке и ~3 мин на установку. В основном
+# requirements.txt его нет намеренно: до Фазы 1 (LocalEmbedder) он не нужен,
+# а каждый CI-прогон с ним дороже на ~3 минуты и 200 МБ.
+#
+# ВАЖНО: torch ставится только с CPU-индекса. PyPI по умолчанию отдаёт
+# CUDA-сборку (539 МБ wheel + ~2.5 ГБ CUDA-библиотек). На проде свободно
+# 9.7 ГБ из 30 ГБ — CUDA-вариант роняет деплой по нехватке места.
+#
+# Установка:
+#   pip install --index-url https://download.pytorch.org/whl/cpu -r requirements-ml.txt
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch>=2.2,<3.0
+sentence-transformers>=3.0

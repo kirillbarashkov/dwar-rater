@@ -39,6 +39,9 @@ class ImprovementTrack(db.Model):
     target_snapshot = db.Column(db.Text, nullable=True)
     power_gap = db.Column(db.Float, nullable=True, default=0.0)
     phases_data = db.Column(db.Text, nullable=True)
+    # FK на skill.id: какой навык породил шаги трека. NULL → шаги из сценария
+    # или вручную. Колонка создана миграцией 019 (с FK).
+    source_skill_id = db.Column(db.Integer, db.ForeignKey('skill.id'), nullable=True, index=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

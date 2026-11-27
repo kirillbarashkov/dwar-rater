@@ -51,6 +51,70 @@ class Config:
     }
     EFFORT_RANK = {'low': 1, 'medium': 2, 'high': 3}
 
+    # === RAG (AI Advisor) ===
+    EMBEDDING_MODEL = os.environ.get('EMBEDDING_MODEL', 'BAAI/bge-m3')
+    # bge-m3 → 1024 измерения. Менять при смене модели эмбеддингов;
+    # значение зашито в миграции 019 (vector(1024)) и в rag_document.EMBEDDING_DIM.
+    EMBEDDING_DIM = 1024
+    RAG_ENABLED = os.environ.get('RAG_ENABLED', 'true').lower() == 'true'
+    # Фоновая авто-ингестия при сохранении снапшота/трека/навыка.
+    # Отдельный флаг от RAG_ENABLED: хук поднимает фоновый поток, который
+    # грузит bge-m3 (2.3 ГБ на диске, ~1.9 ГБ RAM). На проде с 2.7 ГБ
+    # свободной памяти это не должно включаться неявно — индексация идёт
+    # явно через `python -m cli rag backfill`.
+    RAG_INGESTION_ENABLED = os.environ.get('RAG_INGESTION_ENABLED', 'false').lower() == 'true'
+    # Advisory-lock на коллекцию: gunicorn работает с `--workers 2`, без лока
+    # оба воркера эмбеддят один и тот же снапшот (дублей не будет — upsert
+    # идемпотентен, — но CPU сгорит вдвое впустую).
+    RAG_INGESTION_LOCK = os.environ.get('RAG_INGESTION_LOCK', 'true').lower() == 'true'
+    RAG_TOP_K = int(os.environ.get('RAG_TOP_K', '20'))
+    RAG_TOP_N = int(os.environ.get('RAG_TOP_N', '5'))
+    # Порог допуска по векторному score — ИЗМЕРЕН на живом индексе
+    # (scripts/probe_gate.py): ниже 0.54 мусорные запросы («космический
+    # корабль», «рецепт торта») проходят наравне с релевантными, выше —
+    # отсекаются. Значение 0.3 из плана v1.3 не разделяло ничего:
+    # векторные score лежат в диапазоне 0.45–0.68 (средняя попарная
+    # похожесть чанков корпуса — 0.594).
+    #
+    # Работает в паре с текстовым поиском: документ проходит, если найден
+    # текстом (любой ts_rank > 0) ИЛИ вектор >= этого порога.
+    RAG_MIN_SCORE = float(os.environ.get('RAG_MIN_SCORE', '0.54'))
+
+    # Reranker вынесен в Фазу 9 и по умолчанию выключен: прод — 4 ГБ RAM,
+    # а bge-reranker-v2-m3 добавляет ~500 МБ постоянного residency.
+    RERANKER_ENABLED = os.environ.get('RERANKER_ENABLED', 'false').lower() == 'true'
+    RERANKER_MODEL = os.environ.get('RERANKER_MODEL', 'BAAI/bge-reranker-v2-m3')
+
+    # On-demand загрузка модели: на проде постоянный bge-m3 (~1.9 ГБ RAM)
+    # не помещается в бюджет вместе с остальным стендом.
+    #   'ondemand' — грузим при первом запросе, выгружаем по таймауту
+    #   'eager'    — держим в RAM постоянно (удобно для dev)
+    EMBEDDING_LOAD_MODE = os.environ.get('EMBEDDING_LOAD_MODE', 'ondemand')
+    EMBEDDING_UNLOAD_AFTER_SEC = int(os.environ.get('EMBEDDING_UNLOAD_AFTER_SEC', '600'))
+    EMBEDDING_MODEL_CACHE_DIR = os.environ.get('EMBEDDING_MODEL_CACHE_DIR', '/app/.models')
+
+    # === DwarCrawler (Фаза 3) ===
+    # Выключен по умолчанию: crawler ходит на dwar.ru.
+    DWAR_CRAWLER_ENABLED = os.environ.get('DWAR_CRAWLER_ENABLED', 'false').lower() == 'true'
+    DWAR_CRAWLER_RATE_LIMIT_SEC = float(os.environ.get('DWAR_CRAWLER_RATE_LIMIT_SEC', '1.0'))
+    DWAR_CRAWLER_MAX_DEPTH = int(os.environ.get('DWAR_CRAWLER_MAX_DEPTH', '50'))
+    # Стоп по длинному пробелу пустых id.
+    #
+    # ИЗМЕРЕНО на живом каталоге (scripts/spike_dwar_gaps.py): в окне
+    # 49000–49500 встретился пробел 303 id подряд, причём предметы были
+    # и до, и после него. Порог меньше 303 обрывал бы обход внутри
+    # живых данных, поэтому 400.
+    #
+    # Имя `..._404_STOP` — историческое: dwar.ru НИКОГДА не отдаёт 404 на
+    # несуществующий предмет, вместо этого приходит HTTP 200 с текстом
+    # «Артефакт не найден!». Реальный стоп-сигнал — длина пробела.
+    DWAR_CRAWLER_CONSECUTIVE_404_TO_STOP = int(os.environ.get('DWAR_CRAWLER_404_STOP', '400'))
+    DWAR_CRAWLER_BASE_URL = os.environ.get('DWAR_CRAWLER_BASE_URL', 'https://w1.dwar.ru')
+
+    # === Skills (Фаза 7) ===
+    SKILLS_ENABLED = os.environ.get('SKILLS_ENABLED', 'true').lower() == 'true'
+    SKILL_PUBLIC_REQUIRES_APPROVAL = os.environ.get('SKILL_PUBLIC_APPROVAL', 'true').lower() == 'true'
+
 
 # A22: известные дефолтные значения — секреты, которые нельзя пускать в прод.
 INSECURE_SECRETS = {
