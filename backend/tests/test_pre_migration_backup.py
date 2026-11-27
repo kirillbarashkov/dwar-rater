@@ -97,3 +97,52 @@ def test_existing_directory_is_reused(tmp_path):
     ))
     assert path is not None
     assert os.path.dirname(path) == str(nested)
+
+
+def test_password_is_passed_to_pg_dump_via_environment(tmp_path, monkeypatch):
+    """Пароль должен попасть в pg_dump через PGPASSWORD.
+
+    Регрессия: pg_dump на сервере с scram-sha-256 падал с
+    «fe_sendauth: no password supplied» — премиграционных копий на проде
+    не было вообще. Существующие тесты подменяют runner и проверяют только
+    код возврата, поэтому дефект не ловился: пароль в окружение не
+    передавался, но и не требовался подменой.
+
+    Пароль идёт в ОКРУЖЕНИЕ, а не в аргументы — иначе он светился бы в
+    ps и в списке процессов.
+    """
+    captured = {}
+
+    def run(*args, **kwargs):
+        captured['argv'] = args[0] if args else kwargs.get('args')
+        captured['env'] = kwargs.get('env')
+        return _Result(stdout=b'-- dump\n')
+
+    monkeypatch.setenv('POSTGRES_PASSWORD', 's3cret')
+
+    path = create_pre_migration_backup(str(tmp_path), runner=run)
+
+    assert path is not None
+    assert captured['env'] is not None, 'pg_dump должен получить окружение'
+    assert captured['env'].get('PGPASSWORD') == 's3cret'
+    assert 's3cret' not in ' '.join(captured['argv']), (
+        'пароль не должен попадать в аргументы командной строки'
+    )
+
+
+def test_no_password_environment_leaves_pgpassword_unset(tmp_path, monkeypatch):
+    """Без POSTGRES_PASSWORD PGPASSWORD не выдумывается — иначе pg_dump
+    получит пустой пароль и упадёт с невнятной ошибкой аутентификации."""
+    captured = {}
+
+    def run(*args, **kwargs):
+        captured['env'] = kwargs.get('env')
+        return _Result(stdout=b'-- dump\n')
+
+    monkeypatch.delenv('POSTGRES_PASSWORD', raising=False)
+    monkeypatch.delenv('PGPASSWORD', raising=False)
+
+    create_pre_migration_backup(str(tmp_path), runner=run)
+
+    assert captured['env'] is not None
+    assert 'PGPASSWORD' not in captured['env']

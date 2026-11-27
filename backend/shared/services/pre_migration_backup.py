@@ -35,11 +35,26 @@ def create_pre_migration_backup(dump_dir, *, logger=None, runner=None):
 
     user = os.environ.get('POSTGRES_USER', 'dwar')
     dbname = os.environ.get('POSTGRES_DB', 'dwar_rater')
-    # A39: без -h/-p pg_dump идёт в локальный сокет. В контейнере бэкенда
+    # A39: без -h/-p pg_dump идёт в локальный сокет. В контейнере бэенда
     # Postgres'а нет — дамп падал с "connection to server on socket ... failed",
     # то есть премиграционных копий в проде не было вообще.
     host = os.environ.get('POSTGRES_HOST', 'localhost')
     port = os.environ.get('POSTGRES_PORT', '5432')
+
+    # Пароль обязан попасть в ОКРУЖЕНИЕ pg_dump, а не в аргументы: иначе он
+    # светился бы в ps и в списке процессов. Отдельная переменная вместо
+    # DATABASE_URL: в URL пароль хранится в открытом виде, а здесь нужен
+    # только сам секрет.
+    #
+    # Без этого pg_dump на сервере с scram-sha-256 падал с
+    # "fe_sendauth: no password supplied" — то есть ПРЕМИГРАЦИОННЫХ КОПИЙ
+    # НА ПРОДЕ НЕ БЫЛО, хотя pg_dump и требовал пароля (unlike psql, он не
+    # берёт его из PGPASSWORD-окружения сам по себе, если переменная не
+    # экспортирована).
+    dump_env = dict(os.environ)
+    password = os.environ.get('POSTGRES_PASSWORD')
+    if password:
+        dump_env['PGPASSWORD'] = password
 
     try:
         result = runner(
@@ -47,6 +62,7 @@ def create_pre_migration_backup(dump_dir, *, logger=None, runner=None):
              '--no-owner', '--no-acl'],
             capture_output=True,
             timeout=300,
+            env=dump_env,
         )
     except Exception as err:  # pg_dump отсутствует, таймаут, OSError
         if logger:
