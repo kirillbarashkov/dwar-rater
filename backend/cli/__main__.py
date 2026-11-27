@@ -28,7 +28,11 @@ os.environ.setdefault('CORS_ORIGINS', '*')
 os.environ['CLI_MODE'] = 'true'
 
 from app import create_app
-from models import db
+# Раньше здесь был `from models import db`, но модуль `backend/models.py`
+# удалён коммитом 75a1fe3 («Cleanup: remove legacy files and directories»).
+# С тех пор CLI не запускался вообще: ModuleNotFoundError на любой команде.
+# Реальный `db` объявлен в shared.models.
+from shared.models import db
 from shared.models.user import User
 from shared.models.character_cache import CharacterCache
 from shared.models.clan_info import ClanInfo, ClanMemberInfo
@@ -236,6 +240,346 @@ def cmd_analyze(args):
     _output({'status': 'ok', 'url': url}, args.format)
 
 
+# ── rag ────────────────────────────────────────────────────────────
+
+def cmd_rag_stats(args):
+    from shared.models.rag_document import RagDocument
+    from sqlalchemy import func
+
+    app = _get_app()
+    with app.app_context():
+        rows = (
+            db.session.query(
+                RagDocument.collection,
+                func.count(RagDocument.id),
+                func.count(func.distinct(RagDocument.source_id)),
+                func.count(func.distinct(RagDocument.embedding_model)),
+            )
+            .group_by(RagDocument.collection)
+            .order_by(RagDocument.collection)
+            .all()
+        )
+        data = [
+            {
+                'collection': r[0],
+                'chunks': r[1],
+                'sources': r[2],
+                'models': r[3],
+            }
+            for r in rows
+        ]
+        total = sum(d['chunks'] for d in data)
+    if args.format == 'json':
+        print(json.dumps({'total': total, 'collections': data}, indent=2,
+                         ensure_ascii=False))
+    else:
+        if not data:
+            print('RAG-индекс пуст. Запустите: python -m cli rag backfill')
+            return
+        print(f'Всего чанков: {total}\n')
+        for d in data:
+            print(f"  {d['collection']}: {d['chunks']} чанков "
+                  f"из {d['sources']} источников")
+
+
+def cmd_rag_backfill(args):
+    """Индексация существующих данных проекта в rag_document."""
+    from shared.services.rag_ingestion import get_rag_ingestion
+    from shared.models.character_snapshot import CharacterSnapshot
+    from shared.models.improvement_track import ImprovementTrack
+    from shared.models.skill import Skill
+    from shared.models.game_rule import GameRule, ReferenceBuild
+    from shared.models.dwar_cache import DwarCache
+
+    app = _get_app()
+    with app.app_context():
+        ingestion = get_rag_ingestion()
+
+        sources = {}
+        if args.collection in ('all', 'character_snapshot'):
+            sources['character_snapshot'] = [s.id for s in CharacterSnapshot.query.all()]
+        if args.collection in ('all', 'snapshot_equipment'):
+            sources['snapshot_equipment'] = [s.id for s in CharacterSnapshot.query.all()]
+        if args.collection in ('all', 'improvement_track'):
+            sources['improvement_track'] = [t.id for t in ImprovementTrack.query.all()]
+        if args.collection in ('all', 'skill'):
+            sources['skill'] = [s.id for s in Skill.query.all()]
+        if args.collection in ('all', 'game_rule'):
+            sources['game_rule'] = [r.id for r in GameRule.query.all()]
+        if args.collection in ('all', 'reference_build'):
+            sources['reference_build'] = [b.id for b in ReferenceBuild.query.all()]
+        # Каталог dwar.ru (Фаза 3). Без этой строки коллекция оставалась
+        # мёртвой: `rag backfill` её не знал, и `dwar_catalog` никогда бы
+        # не наполнился, хотя модель и чанкер уже были.
+        if args.collection in ('all', 'dwar_catalog'):
+            sources['dwar_catalog'] = [c.id for c in DwarCache.query.all()]
+
+        if args.collection != 'all' and args.collection not in sources:
+            print(f"Error: неизвестная коллекция '{args.collection}'. "
+                  f"Доступные: all, {', '.join(sorted(sources))}", file=sys.stderr)
+            sys.exit(1)
+
+        total_chunks = 0
+        per_collection = []
+        for collection, ids in sources.items():
+            chunker = getattr(ingestion, ingestion.COLLECTIONS[collection])
+            chunks = 0
+            for source_id in ids:
+                docs = chunker(source_id)
+                if not docs:
+                    continue
+                chunks += len(docs)
+                if not args.dry_run:
+                    ingestion.upsert(collection, source_id, docs)
+            total_chunks += chunks
+            per_collection.append({
+                'collection': collection,
+                'sources': len(ids),
+                'chunks': chunks,
+            })
+
+        result = {
+            'dry_run': args.dry_run,
+            'total_chunks': total_chunks,
+            'collections': per_collection,
+        }
+        if args.format == 'json':
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        else:
+            mode = 'DRY-RUN: посчитано, не записано' if args.dry_run else 'Записано'
+            print(f'{mode}. Всего чанков: {total_chunks}\n')
+            for c in per_collection:
+                print(f"  {c['collection']}: {c['chunks']} чанков "
+                      f"из {c['sources']} источников")
+
+
+def cmd_rag_crawl(args):
+    """Обход каталога предметов dwar.ru → dwar_cache.
+
+    Ходит на сайт — поэтому требует явного разрешения: флаг
+    DWAR_CRAWLER_ENABLED по умолчанию выключен, а команда ниже требует
+    --yes (без него только dry-run).
+    """
+    from shared.config import Config
+    from shared.services.dwar_crawler import DwarCrawlerService
+
+    if not args.yes and not args.dry_run:
+        print('Команда ходит на dwar.ru и складывает предметы в БД.\n'
+              'Повторить с --yes, чтобы выполнить (--dry-run — без записи).',
+              file=sys.stderr)
+        sys.exit(1)
+
+    if not Config.DWAR_CRAWLER_ENABLED:
+        print('Внимание: DWAR_CRAWLER_ENABLED=false — это только предупреждение '
+              'для фоновых задач, CLI-команда работает явно.',
+              file=sys.stderr)
+
+    app = _get_app()
+    with app.app_context():
+        crawler = DwarCrawlerService()
+        stats = crawler.crawl(
+            start_id=args.start_id,
+            slot_type=args.slot,
+            max_ids=args.max_ids,
+            dry_run=args.dry_run,
+        )
+
+    if args.format == 'json':
+        print(json.dumps(stats, indent=2, ensure_ascii=False))
+    else:
+        mode = 'DRY-RUN: разобрано, не записано' if args.dry_run else 'Записано'
+        print(f'{mode}. Статистика обхода:')
+        print(f"  запрошено страниц: {stats['fetched']}")
+        print(f"  распознано предметов: {stats['parsed']}")
+        print(f"  пустых id (предмета нет): {stats['missing']}")
+        print(f"  ошибок запроса: {stats['errors']}")
+        if stats['filtered_by_slot']:
+            print(f"  отброшено по фильтру слота: {stats['filtered_by_slot']}")
+        print(f"  сохранено в dwar_cache: {stats['saved']}")
+
+
+def cmd_rag_seed(args):
+    """Заполняет справочные таблицы game_rule и reference_build.
+
+    Идемпотентно: правило опознаётся по (category, title), билд — по имени.
+    Повторный запуск обновляет содержимое, а не плодит дубли.
+    """
+    from cli.rag_seed_data import GAME_RULES, REFERENCE_BUILDS
+    from shared.models.game_rule import GameRule, ReferenceBuild
+
+    app = _get_app()
+    with app.app_context():
+        rules_created = rules_updated = 0
+        for rule_data in GAME_RULES:
+            existing = GameRule.query.filter_by(
+                category=rule_data['category'], title=rule_data['title']).first()
+            if existing:
+                existing.content = rule_data['content']
+                existing.extra = rule_data.get('extra')
+                rules_updated += 1
+            else:
+                db.session.add(GameRule(
+                    category=rule_data['category'],
+                    title=rule_data['title'],
+                    content=rule_data['content'],
+                    extra=rule_data.get('extra'),
+                ))
+                rules_created += 1
+
+        builds_created = builds_updated = 0
+        for build_data in REFERENCE_BUILDS:
+            existing = ReferenceBuild.query.filter_by(name=build_data['name']).first()
+            if existing:
+                existing.description = build_data.get('description')
+                existing.category = build_data.get('category')
+                existing.stats = build_data.get('stats')
+                existing.equipment = build_data.get('equipment')
+                existing.progression = build_data.get('progression')
+                builds_updated += 1
+            else:
+                db.session.add(ReferenceBuild(
+                    name=build_data['name'],
+                    description=build_data.get('description'),
+                    category=build_data.get('category'),
+                    stats=build_data.get('stats'),
+                    equipment=build_data.get('equipment'),
+                    progression=build_data.get('progression'),
+                ))
+                builds_created += 1
+
+        if not args.dry_run:
+            db.session.commit()
+
+        result = {
+            'dry_run': args.dry_run,
+            'game_rules': {'created': rules_created, 'updated': rules_updated,
+                           'total': len(GAME_RULES)},
+            'reference_builds': {'created': builds_created, 'updated': builds_updated,
+                                 'total': len(REFERENCE_BUILDS)},
+        }
+        if args.format == 'json':
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        else:
+            mode = 'DRY-RUN: посчитано, не записано' if args.dry_run else 'Записано'
+            print(f'{mode}:')
+            print(f"  game_rule: +{rules_created} создано, {rules_updated} обновлено "
+                  f"(всего {len(GAME_RULES)})")
+            print(f"  reference_build: +{builds_created} создано, {builds_updated} "
+                  f"обновлено (всего {len(REFERENCE_BUILDS)})")
+
+
+def cmd_rag_demo_seed(args):
+    """Создаёт демо-снапшот и трек для наполнения персональных коллекций.
+
+    Нужен, чтобы `character_snapshot`, `snapshot_equipment` и
+    `improvement_track` не были пустыми: без них privacy-фильтр и коллекции
+    снапшотов проверяются только синтетически.
+
+    Идемпотентно: снапшот опознаётся по нику, трек — по (ник, цель).
+    Повторный запуск обновляет содержимое, а не плодит дубли.
+    """
+    import json
+
+    from cli.rag_demo_data import build_snapshot_payload, build_track_payload
+    from shared.models.character_snapshot import CharacterSnapshot
+    from shared.models.improvement_track import ImprovementTrack
+    from shared.models.user import User
+
+    app = _get_app()
+    with app.app_context():
+        # Владелец: снапшот приватный, поэтому нужен реальный user_id.
+        owner = User.query.filter_by(username='demo').first()
+        if not owner:
+            if args.dry_run:
+                print('DRY-RUN: пользователь demo будет создан')
+                return
+            import bcrypt
+            owner = User(
+                username='demo',
+                password_hash=bcrypt.hashpw(
+                    b'demo-not-for-login', bcrypt.gensalt()).decode(),
+                role='user',
+            )
+            db.session.add(owner)
+            db.session.flush()
+
+        payload = build_snapshot_payload()
+        payload_json = json.dumps(payload, ensure_ascii=False)
+
+        snap = CharacterSnapshot.query.filter_by(nick='ГномВоин').first()
+        if snap:
+            snap.snapshot_data = payload_json
+            snap.user_id = owner.id
+            snap.race = 'Дварф'
+            snap.rank = 'Капитан'
+            snap.name = 'ГномВоин'
+            snap_created = False
+        else:
+            snap = CharacterSnapshot(
+                user_id=owner.id,
+                nick='ГномВоин',
+                name='ГномВоин',
+                race='Дварф',
+                rank='Капитан',
+                snapshot_data=payload_json,
+            )
+            db.session.add(snap)
+            db.session.flush()
+            snap_created = True
+
+        track_payload = build_track_payload()
+        track = ImprovementTrack.query.filter_by(
+            character_nick='ГномВоин', target_type='scenario',
+            target_ref='Демо-цель 50 уровня',
+        ).first()
+        if track:
+            track.track_data = json.dumps(track_payload['steps'], ensure_ascii=False)
+            track.phases_data = json.dumps(track_payload['phases'], ensure_ascii=False)
+            track.source_snapshot = json.dumps(track_payload['source'], ensure_ascii=False)
+            track.target_snapshot = json.dumps(track_payload['target'], ensure_ascii=False)
+            track.user_id = owner.id
+            track.total_progress = 35.0
+            track.power_gap = 540.0
+            track_created = False
+        else:
+            track = ImprovementTrack(
+                user_id=owner.id,
+                character_nick='ГномВоин',
+                target_type='scenario',
+                target_ref='Демо-цель 50 уровня',
+                track_data=json.dumps(track_payload['steps'], ensure_ascii=False),
+                phases_data=json.dumps(track_payload['phases'], ensure_ascii=False),
+                source_snapshot=json.dumps(track_payload['source'], ensure_ascii=False),
+                target_snapshot=json.dumps(track_payload['target'], ensure_ascii=False),
+                total_progress=35.0,
+                power_gap=540.0,
+            )
+            db.session.add(track)
+            track_created = True
+
+        if not args.dry_run:
+            db.session.commit()
+
+        equip_slots = len(payload.get('equipment_by_kind') or {})
+        result = {
+            'dry_run': args.dry_run,
+            'snapshot': {'id': snap.id, 'created': snap_created,
+                         'equipment_slots': equip_slots},
+            'track': {'id': track.id, 'created': track_created,
+                      'steps': len(track_payload['steps'])},
+        }
+        if args.format == 'json':
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        else:
+            mode = 'DRY-RUN: посчитано, не записано' if args.dry_run else 'Записано'
+            print(f'{mode}:')
+            print(f"  character_snapshot: {'создан' if snap_created else 'обновлён'} "
+                  f"(id={snap.id}, слотов экипировки: {equip_slots})")
+            print(f"  improvement_track: {'создан' if track_created else 'обновлён'} "
+                  f"(id={track.id}, шагов: {len(track_payload['steps'])})")
+            print('  Теперь проиндексируй: python -m cli rag backfill')
+
+
 # ── main ───────────────────────────────────────────────────────────
 
 def main():
@@ -295,6 +639,55 @@ def main():
     health_p = sub.add_parser('health', help='Health check')
     health_p.add_argument('--format', choices=['table', 'json'], default='table')
     health_p.set_defaults(func=cmd_health)
+
+    # rag
+    rag_p = sub.add_parser('rag', help='RAG index management')
+    rag_sub = rag_p.add_subparsers(dest='action', required=True)
+
+    rag_stats_p = rag_sub.add_parser('stats', help='Show chunk counts by collection')
+    rag_stats_p.add_argument('--format', choices=['table', 'json'], default='table')
+    rag_stats_p.set_defaults(func=cmd_rag_stats)
+
+    rag_backfill_p = rag_sub.add_parser('backfill', help='Index existing data into rag_document')
+    rag_backfill_p.add_argument('--collection', default='all',
+                                help='Collection name, or "all" for every source collection')
+    rag_backfill_p.add_argument('--dry-run', action='store_true',
+                                help='Count what would be indexed without embedding')
+    rag_backfill_p.add_argument('--format', choices=['table', 'json'], default='table')
+    rag_backfill_p.set_defaults(func=cmd_rag_backfill)
+
+    rag_seed_p = rag_sub.add_parser('seed', help='Seed game_rule and reference_build')
+    rag_seed_p.add_argument('--dry-run', action='store_true',
+                            help='Show what would be seeded without writing')
+    rag_seed_p.add_argument('--format', choices=['table', 'json'], default='table')
+    rag_seed_p.set_defaults(func=cmd_rag_seed)
+
+    rag_demo_p = rag_sub.add_parser(
+        'demo-seed',
+        help='Seed a demo snapshot and track (fills personal RAG collections)')
+    rag_demo_p.add_argument('--dry-run', action='store_true',
+                            help='Show what would be seeded without writing')
+    rag_demo_p.add_argument('--format', choices=['table', 'json'], default='table')
+    rag_demo_p.set_defaults(func=cmd_rag_demo_seed)
+
+    rag_crawl_p = rag_sub.add_parser(
+        'crawl',
+        help='Обход каталога предметов dwar.ru → dwar_cache (ходит на сайт)')
+    rag_crawl_p.add_argument('--start-id', type=int, default=1,
+                             help='С какого artikul_id начинать обход')
+    rag_crawl_p.add_argument('--slot', default=None,
+                             help='Оставить только предметы этого слота '
+                                  '(например "Кираса"); без флага — все слоты')
+    rag_crawl_p.add_argument('--max-ids', type=int, default=None,
+                             help='Сколько id подряд осмотреть (по умолчанию — '
+                                  'до стоп-сигнала по длинному пробелу)')
+    rag_crawl_p.add_argument('--dry-run', action='store_true',
+                             help='Только разобрать, не записывая в БД')
+    rag_crawl_p.add_argument('--yes', action='store_true',
+                             help='Подтверждение: команда ходит на dwar.ru '
+                                  'и пишет в БД')
+    rag_crawl_p.add_argument('--format', choices=['table', 'json'], default='table')
+    rag_crawl_p.set_defaults(func=cmd_rag_crawl)
 
     # analyze
     analyze_p = sub.add_parser('analyze', help='Validate/analyze URL')

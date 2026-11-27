@@ -311,6 +311,37 @@ python -m cli health
 python -m cli analyze --url "https://w1.dwar.ru/user_info.php?nick=Test" --dry-run
 ```
 
+### Индексация RAG (AI-советник)
+
+Индексация требует настоящей модели bge-m3, а базовый backend-образ её
+намеренно не содержит (тяжёлый ML-стек замедляет каждый CI-прогон).
+Поэтому индексация запускается отдельной командой, в ML-образе:
+
+```bash
+bash scripts/rag_index.sh --stats              # что в индексе сейчас
+bash scripts/rag_index.sh --dry-run            # посчитать, не записывая
+bash scripts/rag_index.sh                      # переиндексировать всё
+bash scripts/rag_index.sh --collection game_rule
+```
+
+Скрипт сам собирает ML-образ (при первом запуске — ~3 мин на установку
+CPU-only torch) и поднимает контейнер с **рабочим деревом** `backend/`.
+Модель живёт в томе `ml_models` — между прогонами не перекачивается.
+
+Чтобы персональные коллекции (`character_snapshot`, `snapshot_equipment`,
+`improvement_track`) не были пустыми, есть демо-посев — он создаёт снапшот
+и трек через настоящий `processor.process_character`, то есть в формате
+боевого парсера:
+
+```bash
+python -m cli rag demo-seed        # создать/обновить демо-данные
+python -m cli rag backfill         # проиндексировать
+```
+
+Фоновая авто-ингестия (снапшот/трек/навык попадает в индекс сам) выключена
+по умолчанию: `RAG_INGESTION_ENABLED=false`. Включать её стоит только когда
+снапшотов станет много — до этого хватает `rag_index.sh`.
+
 ## Тесты
 
 ```bash
