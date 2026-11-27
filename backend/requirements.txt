@@ -17,3 +17,14 @@ alembic>=1.13
 pyotp>=2.9
 qrcode[pil]>=7.4
 weasyprint>=60.0
+
+# --- RAG / AI-советник (Фаза 0.5+) ---
+# pgvector — SQLAlchemy-адаптер для колонки vector(1024). Лёгкий, ставится сразу.
+pgvector>=0.3
+numpy>=1.26
+
+# torch + sentence-transformers НЕ в этом файле намеренно:
+# torch — 200 МБ (CPU) и ~3 мин на установку в каждом CI-прогоне, а нужен
+# он только с Фазы 1 (LocalEmbedder). До тех пор бэкенд работает без него,
+# миграция 019 создаёт колонку vector(1024) — SQLAlchemy-адаптеру torch не
+# нужно. Ставится отдельно: requirements-ml.txt (см. ниже и Dockerfile).

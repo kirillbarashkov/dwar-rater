@@ -1,5 +1,43 @@
 FROM postgres:16-alpine
 
+# --- pgvector (Фаза 0.5 ai-advisor) -----------------------------------------
+# Официального alpine-образа с pgvector НЕ существует: pgvector/pgvector
+# публикует только Debian-теги (pg16, pg16-bookworm, pg16-trixie). Переход на
+# Debian-образ сломал бы здесь apk, dcron, gid 70 группы postgres и общий
+# том /backups с бэкендом. Поэтому расширение собирается из исходников
+# in-place, поверх alpine — архитектура и права не меняются.
+#
+# with_llvm= (ПУСТОЕ значение) — обязателен: официальный postgres:16-alpine
+# собран с --with-llvm (ради JIT), но самого clang в образе нет, и make падает
+# на генерации биткода: «clang-19: No such file or directory».
+# Внимание: with_llvm=no НЕ работает — в GNU make `ifdef` срабатывает на
+# НЕПУСТОЕ значение, а «no» непустое. Нужно передать пустое: with_llvm=
+ARG PGVECTOR_VERSION=0.8.1
+
+# Build-зависимости отдельным слоем: без git (tarball тянем curl'ом).
+# Переключать пользователя на root НЕ нужно: дефолтный пользователь базового
+# образа уже root (uid=0), и apk add работает без переключения. Директива с
+# указанием пользователя ломает guard-тест
+# test_container_non_root.py::test_postgres_is_deliberately_left_as_is —
+# официальный образ сам сбрасывает права на postgres в entrypoint.
+RUN apk add --no-cache gcc make musl-dev curl tar
+
+# Сборка и установка расширения. make install кладёт vector.so,
+# vector.control и SQL-файлы в /usr/local/share/postgresql/extension/.
+RUN set -eux; \
+    mkdir -p /tmp/pgvector; \
+    curl -fsSL "https://github.com/pgvector/pgvector/archive/refs/tags/v${PGVECTOR_VERSION}.tar.gz" -o /tmp/pgvector.tar.gz; \
+    tar -xzf /tmp/pgvector.tar.gz -C /tmp/pgvector --strip-components=1; \
+    cd /tmp/pgvector; \
+    make OPTFLAGS="" with_llvm= -j2; \
+    make install with_llvm=
+
+# Уборка отдельным слоем: apk del иногда падает (код 24), когда часть
+# пакетов группы нужна миру. Провал уборки не должен ронять сборку —
+# цена ошибки ~150 МБ лишних пакетов в образе.
+RUN rm -rf /tmp/pgvector /tmp/pgvector.tar.gz; \
+    apk del gcc make musl-dev curl || true
+
 RUN apk add --no-cache dcron
 
 COPY scripts/db-backup.sh /usr/local/bin/db-backup.sh

@@ -13,6 +13,14 @@ from shared.config import Config
 from shared.models import db
 from shared.models.user import User
 from shared.models.compare_character import CompareCharacter
+# Импорт моделей обязателен: db.create_all() создаёт только то, что импортировано.
+# Модель, не импортированная здесь, не появляется в схеме (такой была ловушка
+# с equipment_item: миграция создавала таблицу, create_all() — нет).
+from shared.models.rag_document import RagDocument
+from shared.models.skill import Skill, SkillRun
+from shared.models.parser_signal import ParserSignal
+from shared.models.game_rule import GameRule, ReferenceBuild
+from shared.models.dwar_cache import DwarCache
 from shared.rbac.models import Permission, Role, RolePermission, UserPermission, SessionToken, AuditLog
 from shared.middleware.rate_limiter import check_rate_limit
 from shared.middleware.security import add_security_headers
@@ -37,6 +45,24 @@ def _enforce_secrets():
     from shared.config import enforce_secrets
 
     return enforce_secrets(Config.STRICT_SECRETS, logger=data_logger)
+
+
+def _register_rag_hook(app):
+    """RAG: авто-ингестия (снапшот/трек/навык → индекс).
+
+    Выключена по умолчанию: хук поднимает поток, который грузит bge-m3
+    (~1.9 ГБ RAM). На проде с 2.7 ГБ свободными это включается явно, через env.
+    """
+    if not Config.RAG_INGESTION_ENABLED:
+        return False
+    try:
+        from shared.services.rag_hooks import register_rag_ingestion_hook
+        return register_rag_ingestion_hook(app)
+    except Exception:
+        import logging as _logging
+        _logging.getLogger(__name__).exception(
+            'RAG: не удалось зарегистрировать хук авто-ингестии')
+        return False
 
 
 def create_app(run_startup: bool = True):
@@ -154,6 +180,7 @@ def create_app(run_startup: bool = True):
     if not run_startup:
         from shared.middleware.proxy import install_proxy_fix
         install_proxy_fix(app)
+        _register_rag_hook(app)
         return app
 
     with app.app_context():
@@ -355,6 +382,8 @@ def create_app(run_startup: bool = True):
     # request.remote_addr без ProxyFix — это IP nginx, а не клиента.
     from shared.middleware.proxy import install_proxy_fix
     install_proxy_fix(app)
+
+    _register_rag_hook(app)
 
     return app
 

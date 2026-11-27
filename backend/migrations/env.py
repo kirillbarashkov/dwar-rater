@@ -20,6 +20,11 @@ from shared.models.improvement_track import ImprovementTrack
 from shared.models.compare_character import CompareCharacter
 from shared.models.equipment_item import EquipmentItem
 from shared.models.closed_profile import ClosedProfile
+from shared.models.rag_document import RagDocument
+from shared.models.skill import Skill, SkillRun
+from shared.models.parser_signal import ParserSignal
+from shared.models.game_rule import GameRule, ReferenceBuild
+from shared.models.dwar_cache import DwarCache
 from shared.rbac.models import Permission, Role, RolePermission, UserPermission, SessionToken, AuditLog
 
 config = context.config

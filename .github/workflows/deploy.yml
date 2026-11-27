@@ -28,7 +28,14 @@ jobs:
 
     services:
       postgres:
-        image: postgres:16-alpine
+        # Фаза 0.5: образ обязан содержать pgvector — иначе миграция 019
+        # падает на «CREATE EXTENSION vector» и весь CI зелёным не станет.
+        # Официального alpine-образа с pgvector нет (pgvector/pgvector публикует
+        # только Debian-теги), поэтому в CI берём pg16-bookworm: он совместим
+        # с postgres:16 по мажорной версии и содержит vector.
+        # Локальная dev-сборка (Dockerfile.postgres) собирает pgvector
+        # in-place поверх alpine — версии PostgreSQL совпадают (16.x).
+        image: pgvector/pgvector:pg16-bookworm
         env:
           POSTGRES_USER: dwar
           POSTGRES_PASSWORD: change-me-in-production

@@ -24,10 +24,23 @@ ENV APP_VERSION=${APP_VERSION} \
     APP_BUILD_DATE=${APP_BUILD_DATE}
 
 COPY requirements.txt .
+# pgvector (SQLAlchemy-адаптер колонки vector) — нужен сразу: миграция 019
+# создаёт rag_document.embedding.
+#
+# torch/sentence-transformers НЕ ставятся здесь: ML-степ нужен с Фазы 1
+# (LocalEmbedder), а torch — это 200 МБ и ~3 мин на установку в каждом
+# CI-прогоне. Ставится отдельно через requirements-ml.txt, когда RAG
+# действительно понадобится в рантайме.
 RUN pip install --no-cache-dir -r requirements.txt gunicorn
 
-# Release notes (optional file: absent in local builds — handled at runtime)
-COPY RELEASE_NOTES.md* ./
+# Release notes: CI генерирует backend/RELEASE_NOTES.md перед сборкой образа,
+# поэтому отдельный COPY с glob'ом не нужен — файл приедет общим `COPY . .`
+# ниже (контекст сборки = ./backend, он покрывает всё содержимое).
+# Раньше здесь стоял `COPY RELEASE_NOTES.md* ./`, и он ронял ЛОКАЛЬНУЮ сборку:
+# локально файла нет (его генерирует только CI), а COPY с glob, не нашедшим
+# ни одного файла, падает с «no source files were specified».
+# Рантайм отсутствие файла переживает: version.read_release_notes() ловит
+# FileNotFoundError и отдаёт пустую строку.
 
 COPY . .
 RUN chmod +x entrypoint.sh
