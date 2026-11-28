@@ -64,6 +64,18 @@ services:
       # create_all() по моделям (расхождение схемы всплывёт уже в бою).
       STRICT_MIGRATIONS: "true"
       CORS_ORIGINS: ${CORS_ORIGINS}
+      # LLM (Фаза 4): без ключа советник отдаёт RAG-контекст без LLM —
+      # фича не падает, но и не советует. Ключ живёт в .env на VM.
+      OPENCODE_GO_API_KEY: ${OPENCODE_GO_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-deepseek-v4.1-flash}
+      LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-hy4-flash-free}
+      LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT:-low}
+      # Квоты фич (Фаза 4): лимит по умолчанию, пока нет строки в БД.
+      AI_ADVISOR_ENABLED: ${AI_ADVISOR_ENABLED:-true}
+      AI_ADVISOR_QUOTA_LIMIT: ${AI_ADVISOR_QUOTA_LIMIT:-2}
+      AI_ADVISOR_QUOTA_WINDOW: ${AI_ADVISOR_QUOTA_WINDOW:-86400}
+      # Сессии (Фаза 4): одновременных сессий на пользователя.
+      MAX_SESSIONS_PER_USER: ${MAX_SESSIONS_PER_USER:-1}
     # A38: healthcheck бэкенда — чтобы деплой и компоуз видели готовность
     # приложения, а не только запущенный процесс.
     healthcheck:
