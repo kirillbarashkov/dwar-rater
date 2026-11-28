@@ -1,5 +1,8 @@
-# v2.36.72
+# v2.37.0
 
-## Исправления
-- fix(backup): премиграционная копия на проде не создавалась
+## Новое
+- feat(llm): клиент OpenCode Go, PromptBuilder, квоты фич и лимит сессий
+
+## Прочее
+- chore(config): параметры LLM, квот и лимита сессий в .env.example.prod [bump:minor]
 
