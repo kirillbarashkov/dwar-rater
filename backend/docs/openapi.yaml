@@ -3824,6 +3824,350 @@ paths:
         "401":
           description: Не авторизован
 
+  /api/admin/quotas:
+    get:
+      summary: Список лимитов квот по фичам и пользователям
+      description: |-
+        Возвращает все настроенные лимиты: общие для фичи (user_id = null)
+        и персональные (user_id задан). Персональный лимит перекрывает общий.
+      tags:
+        - Admin
+      responses:
+        "200":
+          description: Список лимитов
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  quotas:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/FeatureQuota"
+                  features:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        label:
+                          type: string
+                  effective:
+                    type: array
+                    description: >-
+                      Эффективный лимит каждой фичи — тот, что действует
+                      сейчас: явная настройка из БД, иначе дефолт из
+                      конфигурации.
+                    items:
+                      type: object
+                      properties:
+                        feature:
+                          type: string
+                        label:
+                          type: string
+                        limit_value:
+                          type: integer
+                          nullable: true
+                        window_seconds:
+                          type: integer
+                        source:
+                          type: string
+                          enum: [database, config]
+        "401":
+          description: Не авторизован
+        "403":
+          description: Доступ запрещён
+
+    put:
+      summary: Установить или изменить лимит квоты
+      description: |-
+        Создаёт лимит либо меняет существующий. Лимит применяется к
+        ПОПЫТКАМ использования фичи, а не к успешным ответам.
+
+        Значения limit_value: целое — столько попыток за окно;
+        0 — фича закрыта для пользователя; null — ограничений нет.
+        user_id = null задаёт общий лимит фичи, иначе — персональный.
+      tags:
+        - Admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - feature
+                - limit_value
+              properties:
+                feature:
+                  type: string
+                  example: ai_advisor
+                limit_value:
+                  type: integer
+                  nullable: true
+                  example: 2
+                window_seconds:
+                  type: integer
+                  example: 86400
+                user_id:
+                  type: integer
+                  nullable: true
+                description:
+                  type: string
+                is_enabled:
+                  type: boolean
+      responses:
+        "200":
+          description: Лимит сохранён
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  quota:
+                    $ref: "#/components/schemas/FeatureQuota"
+        "400":
+          description: Некорректные параметры
+        "401":
+          description: Не авторизован
+        "403":
+          description: Доступ запрещён
+        "404":
+          description: Пользователь не найден
+
+  /api/admin/quotas/{quota_id}:
+    delete:
+      summary: Снять лимит квоты
+      description: Удаляет настройку лимита — ограничение перестаёт действовать.
+      tags:
+        - Admin
+      parameters:
+        - name: quota_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Лимит удалён
+        "401":
+          description: Не авторизован
+        "403":
+          description: Доступ запрещён
+        "404":
+          description: Лимит не найден
+
+  /api/admin/usage:
+    get:
+      summary: Сводка расхода по фиче
+      description: |-
+        Сколько попыток сделал каждый пользователь и как расход распределён
+        по дням. Ответы outcome: allowed — попытка прошла, denied — отказ по
+        лимиту, error — квота прошла, но операция упала.
+      tags:
+        - Admin
+      parameters:
+        - name: feature
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: days
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 7
+      responses:
+        "200":
+          description: Сводка расхода
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  feature:
+                    type: string
+                    nullable: true
+                  days:
+                    type: integer
+                  totals:
+                    type: object
+                    properties:
+                      allowed:
+                        type: integer
+                      denied:
+                        type: integer
+                      error:
+                        type: integer
+                  by_user:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        user_id:
+                          type: integer
+                          nullable: true
+                        username:
+                          type: string
+                          nullable: true
+                        total:
+                          type: integer
+                        allowed:
+                          type: integer
+                        denied:
+                          type: integer
+                        error:
+                          type: integer
+                  by_day:
+                    type: object
+                    additionalProperties:
+                      type: integer
+        "401":
+          description: Не авторизован
+        "403":
+          description: Доступ запрещён
+
+  /api/admin/usage/events:
+    get:
+      summary: Журнал попыток использования фич
+      description: |-
+        Последние записи журнала UsageEvent — по одной на попытку. Нужен,
+        чтобы разобрать, кто и когда исчерпал лимит.
+      tags:
+        - Admin
+      parameters:
+        - name: feature
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: user_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        - name: outcome
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [allowed, denied, error]
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 100
+            maximum: 500
+      responses:
+        "200":
+          description: Список событий
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  events:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/UsageEvent"
+                  total:
+                    type: integer
+        "401":
+          description: Не авторизован
+        "403":
+          description: Доступ запрещён
+
+  /api/admin/sessions/quota:
+    get:
+      summary: Состояние лимита одновременных сессий
+      description: |-
+        Возвращает настроенный лимит сессий. С user_id — состояние
+        конкретного пользователя (сколько активных сессий сейчас).
+      tags:
+        - Admin
+      parameters:
+        - name: user_id
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Состояние лимита
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  max_sessions:
+                    type: integer
+                    description: 0 — без ограничения
+                  active_count:
+                    type: integer
+                    nullable: true
+                  limit_reached:
+                    type: boolean
+                    nullable: true
+                  sessions:
+                    type: array
+                    nullable: true
+                    items:
+                      type: object
+                  note:
+                    type: string
+                    nullable: true
+        "401":
+          description: Не авторизован
+        "403":
+          description: Доступ запрещён
+
+    put:
+      summary: Изменить лимит одновременных сессий
+      description: |-
+        При превышении лимита самая старая активная сессия вытесняется.
+        0 — без ограничения. Значение применяется к текущему процессу;
+        чтобы оно пережило перезапуск, задайте MAX_SESSIONS_PER_USER
+        в окружении.
+      tags:
+        - Admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - max_sessions
+              properties:
+                max_sessions:
+                  type: integer
+                  minimum: 0
+      responses:
+        "200":
+          description: Лимит изменён
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  max_sessions:
+                    type: integer
+                  note:
+                    type: string
+        "400":
+          description: Некорректное значение
+        "401":
+          description: Не авторизован
+        "403":
+          description: Доступ запрещён
+
 components:
   securitySchemes:
     BasicAuth:
@@ -3851,6 +4195,65 @@ components:
             $ref: "#/components/schemas/ErrorResponse"
 
   schemas:
+    FeatureQuota:
+      type: object
+      properties:
+        id:
+          type: integer
+        feature:
+          type: string
+        user_id:
+          type: integer
+          nullable: true
+          description: null — общий лимит фичи
+        limit_value:
+          type: integer
+          nullable: true
+          description: null — без ограничений; 0 — фича закрыта
+        window_seconds:
+          type: integer
+        description:
+          type: string
+          nullable: true
+        is_enabled:
+          type: boolean
+        is_default:
+          type: boolean
+        created_at:
+          type: string
+          nullable: true
+        updated_at:
+          type: string
+          nullable: true
+
+    UsageEvent:
+      type: object
+      properties:
+        id:
+          type: integer
+        feature:
+          type: string
+        user_id:
+          type: integer
+          nullable: true
+        action:
+          type: string
+        outcome:
+          type: string
+          enum: [allowed, denied, error]
+        target_type:
+          type: string
+          nullable: true
+        target_id:
+          type: integer
+          nullable: true
+        meta:
+          type: object
+          nullable: true
+        created_at:
+          type: string
+          nullable: true
+
     HealthResponse:
       type: object
       properties:

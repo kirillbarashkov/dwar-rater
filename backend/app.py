@@ -21,6 +21,7 @@ from shared.models.skill import Skill, SkillRun
 from shared.models.parser_signal import ParserSignal
 from shared.models.game_rule import GameRule, ReferenceBuild
 from shared.models.dwar_cache import DwarCache
+from shared.models.feature_quota import FeatureQuota, UsageEvent
 from shared.rbac.models import Permission, Role, RolePermission, UserPermission, SessionToken, AuditLog
 from shared.middleware.rate_limiter import check_rate_limit
 from shared.middleware.security import add_security_headers
@@ -98,6 +99,7 @@ def create_app(run_startup: bool = True):
     from features.closed_profiles.routes import closed_profiles_bp
     from features.character.routes import character_bp
     from features.admin.routes import admin_bp
+    from features.quota.routes import quota_bp
     from features.export.routes import export_bp
     from features.version.routes import version_bp
     from features.about.routes import about_bp
@@ -114,6 +116,7 @@ def create_app(run_startup: bool = True):
     app.register_blueprint(closed_profiles_bp)
     app.register_blueprint(character_bp)
     app.register_blueprint(admin_bp)
+    app.register_blueprint(quota_bp)
     app.register_blueprint(export_bp)
     app.register_blueprint(version_bp)
     app.register_blueprint(about_bp)

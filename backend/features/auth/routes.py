@@ -1,7 +1,8 @@
 """Session-based authentication endpoints.
 
 Replaces HTTP Basic Auth with Bearer token sessions.
-- 1 session per user (new login invalidates old)
+- Concurrent sessions: limited by MAX_SESSIONS_PER_USER (default 1 —
+  a new login evicts the oldest active session)
 - TTL: 24h (user/custom), 8h (admin/superuser)
 - TOTP 2FA for admin (required), superuser (optional)
 """
@@ -17,11 +18,12 @@ import base64
 import io
 from datetime import datetime, timezone, timedelta
 from urllib.parse import urlparse, parse_qs
-from flask import Blueprint, request, jsonify, g
+from flask import Blueprint, request, jsonify, g, has_request_context
 from shared.models import db
 from shared.models.user import User
 from shared.rbac.models import SessionToken, AuditLog
 from shared.rbac import get_user_permission, Permission as PermDef, feature, require_permission
+from shared.services.session_quota import enforce_session_limit
 from shared.utils.validators import validate_dwar_url
 
 auth_bp = Blueprint('auth', __name__)
@@ -41,12 +43,20 @@ def _generate_token() -> str:
 
 
 def _create_session(user: User) -> tuple[SessionToken, str]:
-    """Create a new session token, invalidating all existing sessions.
+    """Create a new session token, applying the concurrent-session limit.
 
     Returns (session, plain_token) — plain_token is returned to client,
     only token_hash is stored in DB.
+
+    Раньше здесь удалялись ВСЕ сессии пользователя, то есть одновременная
+    сессия могла быть только одна. Теперь действует лимит
+    MAX_SESSIONS_PER_USER: при его превышении вытесняется самая старая
+    активная сессия (см. shared/services/session_quota.py). При лимите 1
+    поведение совпадает с прежним.
     """
-    SessionToken.query.filter_by(user_id=user.id).delete()
+    # Чистим просроченные: они не должны занимать место в лимите, но
+    # продолжают лежать в БД и раздувают таблицу.
+    _delete_expired_sessions(user.id)
 
     ttl_hours = SESSION_TTL.get(user.role, 24)
     plain_token = _generate_token()
@@ -56,11 +66,56 @@ def _create_session(user: User) -> tuple[SessionToken, str]:
         expires_at=datetime.now(timezone.utc) + timedelta(hours=ttl_hours),
     )
     db.session.add(session)
+    db.session.flush()
+
+    # Вытеснение лишних сессий. Сделано ПОСЛЕ добавления новой: тогда
+    # новая сессия входит в подсчёт и вытеснение работает как «оставить
+    # max_sessions самых свежих».
+    evicted = enforce_session_limit(user.id)
+    if evicted:
+        _audit('sessions_evicted', user=user,
+               target_type='session', target_id=None,
+               old=None, new={'evicted': evicted})
+        # Коммит сразу: `_audit()` только делает db.session.add(), а
+        # запись появляется в БД лишь после commit(). Без него запись
+        # потерялась бы при закрытии сессии (страж A15 проверяет
+        # именно это). Коммит здесь же фиксирует и вытесненные сессии —
+        # иначе они остались бы в БД до следующего commit'а вызывающего.
+        db.session.commit()
+
     return session, plain_token
 
 
+def _delete_expired_sessions(user_id: int) -> int:
+    """Удаляет просроченные сессии пользователя. Возвращает число удалённых."""
+    now = datetime.now(timezone.utc)
+    expired = SessionToken.query.filter_by(user_id=user_id).all()
+    removed = 0
+    for session in expired:
+        expires = session.expires_at
+        if expires is not None and expires.tzinfo is None:
+            expires = expires.replace(tzinfo=timezone.utc)
+        if expires is None or now > expires:
+            db.session.delete(session)
+            removed += 1
+    if removed:
+        db.session.commit()
+    return removed
+
+
 def _audit(action: str, user=None, target_type=None, target_id=None, old=None, new=None):
-    """Log an audit entry."""
+    """Log an audit entry.
+
+    `request.remote_addr` доступен только в контексте запроса. Но
+    `_create_session` вызывается не только из маршрута логина (например,
+    из CLI или фоновой задачи), и там обращение к `request` падало бы с
+    RuntimeError — то есть аудит вытеснения сессии ронял бы всю
+    операцию. Поэтому IP берётся через `has_request_context()`.
+    """
+    ip_address = None
+    if has_request_context():
+        ip_address = request.remote_addr
+
     entry = AuditLog(
         user_id=user.id if user else None,
         action=action,
@@ -68,7 +123,7 @@ def _audit(action: str, user=None, target_type=None, target_id=None, old=None, n
         target_id=target_id,
         old_value=old if old is None else (old if isinstance(old, str) else str(old)),
         new_value=new if new is None else (new if isinstance(new, str) else str(new)),
-        ip_address=request.remote_addr,
+        ip_address=ip_address,
     )
     db.session.add(entry)
 

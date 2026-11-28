@@ -1,0 +1,194 @@
+.quota-manager {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xl);
+}
+
+.quota-loading {
+  padding: var(--space-lg);
+  color: var(--text-secondary);
+}
+
+.quota-error {
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--danger, #e05252);
+  border-radius: var(--radius-sm, 4px);
+  background: rgba(224, 82, 82, 0.1);
+  color: var(--danger, #e05252);
+}
+
+.quota-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding: var(--space-lg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-card);
+}
+
+.quota-section-title {
+  margin: 0;
+  font-size: 1rem;
+  color: var(--text-primary);
+}
+
+.quota-hint {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.quota-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-md);
+}
+
+.quota-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  min-width: 160px;
+}
+
+.quota-field-wide {
+  min-width: 240px;
+  flex: 1;
+}
+
+.quota-field span {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.quota-field input {
+  padding: var(--space-xs) var(--space-sm);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 0.9rem;
+}
+
+.quota-field input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+/* Нативные стрелки number-input светлые и выбиваются из тёмной темы —
+   скрываем, значение всё равно меняется стрелками с клавиатуры. */
+.quota-field input[type='number'] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+.quota-field input[type='number']::-webkit-outer-spin-button,
+.quota-field input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.quota-current {
+  font-size: 0.9rem;
+  color: var(--text-primary);
+}
+
+.quota-current strong {
+  color: var(--accent);
+}
+
+.quota-current-note {
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.quota-readonly-note {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.quota-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-lg);
+}
+
+.quota-total {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  min-width: 120px;
+  padding: var(--space-md);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--bg-secondary);
+}
+
+.quota-total-value {
+  font-size: 1.4rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.quota-total-label {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.quota-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.quota-table th,
+.quota-table td {
+  padding: var(--space-xs) var(--space-sm);
+  text-align: left;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.quota-table th {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.quota-table td {
+  color: var(--text-primary);
+}
+
+.quota-events {
+  margin-top: var(--space-sm);
+}
+
+.quota-events summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+}
+
+.quota-outcome {
+  display: inline-block;
+  padding: 2px var(--space-xs);
+  border-radius: var(--radius-sm, 4px);
+  font-size: 0.75rem;
+}
+
+.quota-outcome-allowed {
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+
+.quota-outcome-denied {
+  background: rgba(224, 82, 82, 0.15);
+  color: #e05252;
+}
+
+.quota-outcome-error {
+  background: rgba(224, 160, 82, 0.15);
+  color: #e0a052;
+}

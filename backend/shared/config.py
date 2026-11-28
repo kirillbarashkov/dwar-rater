@@ -115,6 +115,61 @@ class Config:
     SKILLS_ENABLED = os.environ.get('SKILLS_ENABLED', 'true').lower() == 'true'
     SKILL_PUBLIC_REQUIRES_APPROVAL = os.environ.get('SKILL_PUBLIC_APPROVAL', 'true').lower() == 'true'
 
+    # === LLM (Фаза 4) ===
+    # Провайдер — OpenCode Go (действующая подписка), OpenAI-совместимый
+    # API. Разбор с живыми замерами: backend/docs/LLM_PROVIDER_ANALYSIS.md.
+    #
+    # ВАЖНО: два требования неочевидны и ломают запрос без ошибки в коде:
+    #   * заголовок `x-opencode-session` — без него 400 MissingSessionID;
+    #   * свой User-Agent — со штатным Cloudflare отдаёт 403 (1010).
+    # Оба обеспечиваются внутри LLMService, здесь — только адрес и ключ.
+    LLM_BASE_URL = os.environ.get(
+        'LLM_BASE_URL', 'https://opencode.ai/inference/go/openai/v1')
+    LLM_MODEL = os.environ.get('LLM_MODEL', 'deepseek-v4.1-flash')
+    # Фолбэк на случай недоступности основной модели. Бесплатная, но
+    # rolling-окно квоты тратит так же — экономии тут нет, зато отказ
+    # основной модели не означает отказ фичи.
+    LLM_FALLBACK_MODEL = os.environ.get('LLM_FALLBACK_MODEL', 'hy4-flash-free')
+    LLM_TIMEOUT = int(os.environ.get('LLM_TIMEOUT', '60'))
+    LLM_MAX_TOKENS = int(os.environ.get('LLM_MAX_TOKENS', '4000'))
+    LLM_TEMPERATURE = float(os.environ.get('LLM_TEMPERATURE', '0.3'))
+    # reasoning_effort — главный рычаг расхода токенов. Без него модель
+    # «думает» в 20 раз дольше, чем отвечает (замер: 5 595 reasoning
+    # токенов на 104 полезных). 'low' → 1 216 выходных токенов вместо
+    # 5 896 при 'max' при том же качестве.
+    LLM_REASONING_EFFORT = os.environ.get('LLM_REASONING_EFFORT', 'low')
+    # Ключ в переменной окружения, не в коде. Пусто → фича деградирует
+    # до RAG-контекста без LLM (план §8).
+    LLM_API_KEY = os.environ.get('OPENCODE_GO_API_KEY', '')
+
+    # === Квоты фич (Фаза 4) ===
+    # Лимит по умолчанию для фичи советника: 2 попытки за сутки на
+    # пользователя. Ноль или отсутствие строки в feature_quota означает
+    # «без ограничений» — поэтому дефолт задан здесь, а не «в коде
+    # проверки лимита».
+    #
+    # Админ может переопределить дефолт для конкретного пользователя
+    # (строка с user_id) или для всей фичи (строка с user_id = NULL).
+    AI_ADVISOR_QUOTA_LIMIT = int(os.environ.get('AI_ADVISOR_QUOTA_LIMIT', '2'))
+    AI_ADVISOR_QUOTA_WINDOW = int(os.environ.get('AI_ADVISOR_QUOTA_WINDOW', '86400'))
+    # Фича выключается одним флагом — на случай инцидента с провайдером
+    # или разгрузки прод-стела.
+    AI_ADVISOR_ENABLED = os.environ.get('AI_ADVISOR_ENABLED', 'true').lower() == 'true'
+
+    # === Сессии (Фаза 4) ===
+    # Сколько одновременных сессий может держать пользователь.
+    #
+    # ИСТОРИЯ: раньше логин удалял ВСЕ сессии пользователя, то есть
+    # одновременная сессия могла быть только одна — вход с другого
+    # устройства выбивал первый. Теперь поведение настраивается:
+    # 1 — как было, N — несколько устройств одновременно.
+    #
+    # Старые (просроченные) сессии в счёт не идут: иначе «лимит» завис
+    # бы от количества historical записей.
+    MAX_SESSIONS_PER_USER = int(os.environ.get('MAX_SESSIONS_PER_USER', '1'))
+    # TTL сессии по ролям (часы) — см. SESSION_TTL в features/auth.
+    SESSION_TTL_HOURS = int(os.environ.get('SESSION_TTL_HOURS', '24'))
+
 
 # A22: известные дефолтные значения — секреты, которые нельзя пускать в прод.
 INSECURE_SECRETS = {

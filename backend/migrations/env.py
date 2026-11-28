@@ -25,6 +25,7 @@ from shared.models.skill import Skill, SkillRun
 from shared.models.parser_signal import ParserSignal
 from shared.models.game_rule import GameRule, ReferenceBuild
 from shared.models.dwar_cache import DwarCache
+from shared.models.feature_quota import FeatureQuota, UsageEvent
 from shared.rbac.models import Permission, Role, RolePermission, UserPermission, SessionToken, AuditLog
 
 config = context.config
