@@ -1,8 +1,5 @@
-# v2.37.0
+# v2.37.1
 
-## Новое
-- feat(llm): клиент OpenCode Go, PromptBuilder, квоты фич и лимит сессий
-
-## Прочее
-- chore(config): параметры LLM, квот и лимита сессий в .env.example.prod [bump:minor]
+## Исправления
+- fix(deploy): проброс LLM, квот и лимита сессий в прод-контейнер [bump:patch]
 
