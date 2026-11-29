@@ -348,8 +348,12 @@ def _ensure_compare_skill():
                 'power_gap': {'type': 'number'},
             },
         },
-        prompt_template='Сравни персонажа с целью и объясни, что даёт '
-                        'наибольший прирост; опирайся на правила игры из контекста.',
+        prompt_template=(
+            'Сравни персонажа с целью и объясни, что даёт наибольший прирост. '
+            'Опирайся на правила игры из контекста и ссылайся на них по номерам. '
+            'Ответ — компактный JSON: summary до 500 символов и steps (не больше '
+            'семи коротких пунктов); длинные объяснения не нужны.'
+        ),
         rag_collections=['game_rule', 'reference_build', 'character_snapshot',
                          'snapshot_equipment', 'improvement_track'],
         rag_top_k=5,

@@ -40,6 +40,7 @@ Privacy — в SQL, а не в Python: `(is_public = true OR user_id = :uid)`.
 """
 
 import logging
+import re
 
 from sqlalchemy import or_
 
@@ -270,6 +271,40 @@ class RagRetriever:
         results = []
         for doc, rank in stmt.all():
             results.append((doc, 0.0, float(rank)))
+
+        if results:
+            return results
+
+        # AND-запрос точен, но хрупок: длинная фраза «что даст наибольший
+        # прирост до цели» не находит ничего, хотя правила про прирост в базе
+        # есть. Для советника это означало «правил нет вовсе», поэтому
+        # повторяем те же слова через OR: точные совпадения всё равно
+        # поднимаются выше по ts_rank, а пустая выдача перестаёт быть тишиной.
+        words = [w for w in re.findall(r'\w{3,}', text.lower())][:12]
+        if len(words) < 2:
+            return results
+
+        or_query = ' | '.join(words)
+        try:
+            stmt_or = db.session.query(
+                RagDocument,
+                db.func.ts_rank(
+                    db.func.to_tsvector('russian', RagDocument.chunk_text),
+                    db.func.to_tsquery('russian', or_query),
+                ).label('rank'),
+            ).filter(self._privacy_filter(current_user_id)).filter(
+                db.func.to_tsvector('russian', RagDocument.chunk_text).op('@@')(
+                    db.func.to_tsquery('russian', or_query)
+                )
+            )
+            stmt_or = self._apply_collections(stmt_or, collections)
+            stmt_or = self._apply_meta_filters(stmt_or, meta_filters)
+            stmt_or = stmt_or.order_by('rank').limit(top_k)
+            for doc, rank in stmt_or.all():
+                results.append((doc, 0.0, float(rank)))
+        except Exception:
+            logger.warning('OR-запрос по тексту не удался — отдаю пустую выдачу',
+                           exc_info=True)
         return results
 
     # --- фильтры ---

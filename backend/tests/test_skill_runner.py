@@ -29,7 +29,9 @@ class FakeLLM:
         self.raises = raises
         self.prompts = []
 
-    def call_json(self, prompt):
+    def call_json(self, prompt, **kwargs):
+        # Реальный клиент принимает max_tokens и прочие настройки вызова —
+        # заглушка обязана их глотать, иначе тест проверяет не то поведение.
         self.prompts.append(prompt)
         if self.raises:
             raise self.raises
@@ -222,9 +224,12 @@ class TestSkillRunnerFailures:
 
 
 class TestBuildQuery:
-    def test_query_contains_level_trend_and_task(self, ctx):
+    def test_query_is_short_and_keeps_task_and_trend(self, ctx):
         runner = SkillRunner(llm_client=FakeLLM(), retriever=FakeRetriever())
         query = runner._build_query({'task': 'что закачать'}, SOURCE, TARGET)
         assert 'что закачать' in query
-        assert 'trend=Костолом' in query
-        assert 'цель' in query
+        assert 'Костолом' in query
+        # Дамп характеристик в запрос не попадает: полнотекстовый поиск
+        # склеивает слова через AND и с ним не находит ничего.
+        assert 'Живучесть' not in query
+        assert len(query) < 120

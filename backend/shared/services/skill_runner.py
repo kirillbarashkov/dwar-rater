@@ -215,24 +215,21 @@ class SkillRunner:
         task = params.get('task')
         if task:
             parts.append(str(task))
-        for snapshot, prefix in ((source_character, 'персонаж'),
-                                 (target_character, 'цель')):
-            if not isinstance(snapshot, dict):
-                continue
-            bits = []
-            for key in ('nick', 'level', 'trend', 'race', 'rank'):
-                value = snapshot.get(key)
-                if value:
-                    bits.append(f'{key}={value}')
-            stats = snapshot.get('main_stats') or {}
-            if isinstance(stats, dict):
-                bits.extend(f'{k}:{v}' for k, v in list(stats.items())[:6])
-            if bits:
-                parts.append(f'{prefix}: ' + ', '.join(str(b) for b in bits))
         name = params.get('skill_name')
         if name:
             parts.append(str(name))
-        return ' | '.join(p for p in parts if p)
+        # Стиль боя и уровень — единственное, что реально помогает поиску
+        # правил. Дамп характеристик в запрос не идёт: полнотекстовый поиск
+        # склеивает слова через AND, и «живучесть 100, сила 50» гарантированно
+        # не находит ни одного правила. Характеристики и так попадают в промт.
+        for snapshot in (source_character, target_character):
+            if not isinstance(snapshot, dict):
+                continue
+            for key in ('trend', 'race', 'rank', 'level'):
+                value = snapshot.get(key)
+                if value:
+                    parts.append(f'{key} {value}')
+        return ' '.join(dict.fromkeys(str(p) for p in parts if p))
 
     def _retrieve(self, skill, params, current_user_id, source_character,
                   target_character, rag_meta):
@@ -266,7 +263,10 @@ class SkillRunner:
         """Вызов модели и проверка ответа. Возвращает (данные, причина fallback)."""
         t0 = time.time()
         try:
-            result, data = self.llm.call_json(prompt)
+            # reasoning-модели тратят заметную часть бюджета на рассуждение:
+            # при 4000 токенов JSON обрывался (finish_reason=length), и навык
+            # всегда уходил в fallback — то есть советник молчал.
+            result, data = self.llm.call_json(prompt, max_tokens=8000)
             rag_meta['llm_ms'] = int((time.time() - t0) * 1000)
             if not result.ok:
                 raise ValueError(f'LLM: {getattr(result.error, "message", result.error)}')
