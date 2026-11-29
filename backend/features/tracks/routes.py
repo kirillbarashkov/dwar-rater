@@ -312,57 +312,66 @@ def _track_source(track, body):
 
 COMPARE_SKILL_SLUG = 'compare-to-target'
 
+#: Навык сравнения с целью. Один источник правды — этот словарь: при первом
+#: обращении навык создаётся, при расхождении с кодом (старая схема в базе) —
+#: обновляется. Без этого правка схемы требовала бы SQL на проде.
+COMPARE_SKILL_DEFAULTS = {
+    'name': 'Сравнение с целью',
+    'description': 'Разбор трека: что даёт наибольший прирост до цели',
+    'input_schema': {
+        'type': 'object',
+        'required': ['target_nick'],
+        'properties': {
+            'target_nick': {'type': 'string'},
+            'task': {'type': 'string'},
+            'track_id': {'type': 'integer'},
+        },
+    },
+    # Шаги не обязательны со стороны модели: их считает track_engine, а модель
+    # отвечает за объяснение. Требовать steps — значит выбрасывать готовый
+    # разбор из-за формальности (так и случилось на живом прогоне).
+    'output_schema': {
+        'type': 'object',
+        'required': ['summary'],
+        'properties': {
+            'summary': {'type': 'string'},
+            'steps': {'type': 'array'},
+            'phases': {'type': 'array'},
+            'power_gap': {'type': 'number'},
+            'steps_source': {'type': 'string'},
+        },
+    },
+    'prompt_template': (
+        'Сравни персонажа с целью и объясни, что даёт наибольший прирост. '
+        'Опирайся на правила игры из контекста и ссылайся на них по номерам. '
+        'Ответ — компактный JSON: summary до 500 символов и steps (не больше '
+        'семи коротких пунктов); длинные объяснения не нужны.'
+    ),
+    'rag_collections': ['game_rule', 'reference_build', 'character_snapshot',
+                        'snapshot_equipment', 'improvement_track'],
+    'rag_top_k': 5,
+}
+
 
 def _ensure_compare_skill():
-    """Навык сравнения с целью; создаётся при первом обращении.
-
-    Альтернатива — миграция с сидом навыка, но тогда текст промта живёт в
-    миграции и правится только новой миграцией. Здесь промт рядом с кодом,
-    который его исполняет, а повторный вызов ничего не дублирует.
-    """
+    """Навык сравнения с целью: создать или привести к текущим значениям."""
     from shared.models.skill import Skill
 
     skill = Skill.query.filter_by(slug=COMPARE_SKILL_SLUG).first()
-    if skill:
+    if skill is None:
+        skill = Skill(slug=COMPARE_SKILL_SLUG, is_system=True, is_public=True,
+                      approved_by_admin=True, **COMPARE_SKILL_DEFAULTS)
+        db.session.add(skill)
+        db.session.commit()
         return skill
-    skill = Skill(
-        slug=COMPARE_SKILL_SLUG,
-        name='Сравнение с целью',
-        description='Разбор трека: что даёт наибольший прирост до цели',
-        input_schema={
-            'type': 'object',
-            'required': ['target_nick'],
-            'properties': {
-                'target_nick': {'type': 'string'},
-                'task': {'type': 'string'},
-                'track_id': {'type': 'integer'},
-            },
-        },
-        output_schema={
-            'type': 'object',
-            'required': ['summary', 'steps'],
-            'properties': {
-                'summary': {'type': 'string'},
-                'steps': {'type': 'array'},
-                'phases': {'type': 'array'},
-                'power_gap': {'type': 'number'},
-            },
-        },
-        prompt_template=(
-            'Сравни персонажа с целью и объясни, что даёт наибольший прирост. '
-            'Опирайся на правила игры из контекста и ссылайся на них по номерам. '
-            'Ответ — компактный JSON: summary до 500 символов и steps (не больше '
-            'семи коротких пунктов); длинные объяснения не нужны.'
-        ),
-        rag_collections=['game_rule', 'reference_build', 'character_snapshot',
-                         'snapshot_equipment', 'improvement_track'],
-        rag_top_k=5,
-        is_system=True,
-        is_public=True,
-        approved_by_admin=True,
-    )
-    db.session.add(skill)
-    db.session.commit()
+
+    changed = False
+    for field, value in COMPARE_SKILL_DEFAULTS.items():
+        if getattr(skill, field) != value:
+            setattr(skill, field, value)
+            changed = True
+    if changed:
+        db.session.commit()
     return skill
 
 

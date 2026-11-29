@@ -233,3 +233,41 @@ class TestBuildQuery:
         # склеивает слова через AND и с ним не находит ничего.
         assert 'Живучесть' not in query
         assert len(query) < 120
+
+
+class TestStepsFromEngine:
+    """Модель объясняет, шаги считает движок.
+
+    На живом прогоне модель вернула summary без steps, ответ признали
+    невалидным и выбросили — вместе с объяснением, которое было верным.
+    """
+
+    def test_missing_steps_are_filled_from_track_engine(self, ctx):
+        skill = make_skill(slug='steps-fill',
+                           output_schema={'type': 'object', 'required': ['summary'],
+                                          'properties': {'summary': {'type': 'string'}}})
+        runner = SkillRunner(
+            llm_client=FakeLLM(payload={'summary': 'Начни с живучести'}),
+            retriever=FakeRetriever())
+        run = runner.run(skill, {'target_nick': 'Эталон'}, current_user_id=7,
+                         source_character=SOURCE, target_character=TARGET)
+        out = run.output_data
+        assert out['fallback'] is False
+        assert out['summary'] == 'Начни с живучести'
+        assert out['steps'], 'шаги обязаны появиться из track_engine'
+        assert out['steps_source'] == 'track_engine'
+        assert out['power_gap'] > 0
+
+    def test_engine_steps_are_not_overwritten(self, ctx):
+        skill = make_skill(slug='steps-model',
+                           output_schema={'type': 'object', 'required': ['summary'],
+                                          'properties': {'summary': {'type': 'string'},
+                                                         'steps': {'type': 'array'}}})
+        model_steps = [{'id': 'x', 'title': 'Свои шаги модели'}]
+        runner = SkillRunner(llm_client=FakeLLM(payload={'summary': 'ok',
+                                                        'steps': model_steps}),
+                             retriever=FakeRetriever())
+        run = runner.run(skill, {'target_nick': 'Эталон'}, current_user_id=7,
+                         source_character=SOURCE, target_character=TARGET)
+        assert run.output_data['steps'] == model_steps
+        assert 'steps_source' not in run.output_data

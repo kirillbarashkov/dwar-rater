@@ -280,7 +280,32 @@ class SkillRunner:
         if errors:
             return self._fallback(params, source_character, target_character,
                                   'схема ответа: ' + '; '.join(errors[:3]))
+
+        # Модель объясняет, но не обязана считать переход: шаги берём из
+        # track_engine, если она их не вернула. Иначе ответ «правильный по
+        # смыслу, но без шагов» считался невалидным и вся работа модели
+        # выбрасывалась — на живом прогоне так и случилось.
+        if not data.get('steps'):
+            filled = self._steps_from_engine(source_character, target_character)
+            if filled:
+                data['steps'], data['phases'], data['power_gap'] = filled
+                data['steps_source'] = 'track_engine'
+            else:
+                data.setdefault('steps', [])
+        if 'fallback' not in data:
+            data['fallback'] = False
         return data, None
+
+    @staticmethod
+    def _steps_from_engine(source_character, target_character):
+        """(steps, phases, power_gap) из track_engine или None."""
+        if not isinstance(source_character, dict) or not isinstance(target_character, dict):
+            return None
+        try:
+            return track_engine.generate_steps(source_character, target_character)
+        except Exception:
+            logger.exception('track_engine не смог посчитать шаги для ответа модели')
+            return None
 
     def _fallback(self, params, source_character, target_character, reason):
         """Детерминированный ответ из `track_engine`."""

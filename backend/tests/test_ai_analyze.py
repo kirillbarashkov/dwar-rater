@@ -211,3 +211,23 @@ class TestAnswer:
         assert resp.status_code == 200
         assert body['fallback'] is True
         assert 'нет связи' in body['fallback_reason']
+
+
+class TestSkillDefinition:
+    def test_old_schema_in_db_is_updated_from_code(self, app):
+        """Схема навыка живёт в коде: база с устаревшей схемой подтягивается.
+
+        Иначе после правки required-полей на проде остался бы навык со старой
+        схемой, и каждый ответ модели снова считался бы невалидным.
+        """
+        from features.tracks import routes as tracks_routes
+        from shared.models.skill import Skill
+
+        with app.app_context():
+            skill = tracks_routes._ensure_compare_skill()
+            skill.output_schema = {'type': 'object', 'required': ['summary', 'steps']}
+            db.session.commit()
+
+            fixed = tracks_routes._ensure_compare_skill()
+            assert fixed.output_schema['required'] == ['summary']
+            assert Skill.query.filter_by(slug='compare-to-target').count() == 1
