@@ -1,5 +1,5 @@
-# v2.37.2
+# v2.37.3
 
-## Новое
-- feat(advisor): SkillRunner, эндпоинт ai-analyze и панель советника [bump:patch]
+## Исправления
+- fix(advisor): ответ модели не обрывается, RAG-запрос находит правила [bump:patch]
 
