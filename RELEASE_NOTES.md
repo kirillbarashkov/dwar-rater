@@ -1,5 +1,5 @@
-# v2.37.1
+# v2.37.2
 
-## Исправления
-- fix(deploy): проброс LLM, квот и лимита сессий в прод-контейнер [bump:patch]
+## Новое
+- feat(advisor): SkillRunner, эндпоинт ai-analyze и панель советника [bump:patch]
 
