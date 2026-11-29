@@ -83,6 +83,11 @@ class RagRetriever:
 
         self.embedder = embedder or get_embedder()
         self.reranker = reranker
+        #: Векторный поиск доступен? На проде образ собран без torch и
+        #: sentence-transformers (requirements-ml.txt ставится отдельно),
+        #: поэтому эмбеддер там падает при первой загрузке. Это не повод
+        #: отключать поиск целиком: полнотекстовый путь работает без модели.
+        self.vector_available = True
 
     # --- публичный API ---
 
@@ -118,8 +123,20 @@ class RagRetriever:
         top_k = top_k or Config.RAG_TOP_K
         collections = collections or list(self._known_collections())
 
-        vector_hits = self._search_vector(query, current_user_id,
-                                          collections, meta_filters, top_k)
+        vector_hits = []
+        if self.vector_available:
+            try:
+                vector_hits = self._search_vector(query, current_user_id,
+                                                  collections, meta_filters, top_k)
+            except Exception:
+                # Модель эмбеддингов недоступна (на проде образ без torch) или
+                # упала при загрузке. Логируем один раз и дальше в этом процессе
+                # не пробуем: полнотекстовый поиск даёт ответ без модели, а
+                # «RAG выключен» без причины — худший из вариантов.
+                self.vector_available = False
+                logger.warning('Векторный поиск недоступен — работаю по тексту '
+                               '(полнотекстовый поиск)', exc_info=True)
+
         text_hits = self._search_text(query, current_user_id,
                                        collections, meta_filters, top_k)
 

@@ -417,16 +417,21 @@ class RagIngestionService:
         from shared.models.game_rule import GameRule
 
         rule = GameRule.query.get(rule_id)
-        if not rule:
+        if not rule or not rule.is_active:
             return []
         parts = [f'Правило: {rule.title}.']
         if rule.category:
             parts.append(f'Категория: {rule.category}.')
         if rule.content:
             parts.append(str(rule.content))
+        if rule.source_url:
+            # Источник попадает в чанк: советник может сослаться на страницу,
+            # на которой правило проверено, а не только на формулировку.
+            parts.append(f'Источник: {rule.source_url}')
         return [{
             'chunk_text': ' '.join(parts)[:2000],
-            'chunk_meta': {'category': rule.category, 'title': rule.title},
+            'chunk_meta': {'category': rule.category, 'title': rule.title,
+                           'source_url': rule.source_url},
             'user_id': None,
             'is_public': True,
         }]

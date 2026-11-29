@@ -143,6 +143,9 @@ DEFAULT_ROLE_PERMISSIONS = [
     ('user', 'scenarios', 'write', 'none'),
     ('user', 'tracks', 'read', 'full'),
     ('user', 'tracks', 'write', 'full'),
+    # Советник: доступен обычному пользователю, расход ограничен квотой
+    # (не правом), иначе фича мертва для тестировщиков пилота.
+    ('user', 'tracks', 'ai', 'full'),
     ('user', 'compare', 'read', 'full'),
     ('user', 'compare', 'write', 'full'),
     ('user', 'closed_profiles', 'read', 'full'),

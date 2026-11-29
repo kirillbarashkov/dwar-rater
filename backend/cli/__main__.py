@@ -410,12 +410,16 @@ def cmd_rag_seed(args):
     app = _get_app()
     with app.app_context():
         rules_created = rules_updated = 0
+        seeded_keys = set()
         for rule_data in GAME_RULES:
+            seeded_keys.add((rule_data['category'], rule_data['title']))
             existing = GameRule.query.filter_by(
                 category=rule_data['category'], title=rule_data['title']).first()
             if existing:
                 existing.content = rule_data['content']
                 existing.extra = rule_data.get('extra')
+                existing.source_url = rule_data.get('source_url')
+                existing.is_active = True
                 rules_updated += 1
             else:
                 db.session.add(GameRule(
@@ -423,8 +427,18 @@ def cmd_rag_seed(args):
                     title=rule_data['title'],
                     content=rule_data['content'],
                     extra=rule_data.get('extra'),
+                    source_url=rule_data.get('source_url'),
                 ))
                 rules_created += 1
+
+        # Правила, которых больше нет в сиде, гасим, а не удаляем: старая
+        # формулировка может быть уже процитирована в истории треков, но в
+        # поиск RAG она попадать не должна (см. _chunk_game_rule).
+        rules_deactivated = 0
+        for rule in GameRule.query.all():
+            if (rule.category, rule.title) not in seeded_keys and rule.is_active:
+                rule.is_active = False
+                rules_deactivated += 1
 
         builds_created = builds_updated = 0
         for build_data in REFERENCE_BUILDS:
@@ -453,7 +467,7 @@ def cmd_rag_seed(args):
         result = {
             'dry_run': args.dry_run,
             'game_rules': {'created': rules_created, 'updated': rules_updated,
-                           'total': len(GAME_RULES)},
+                           'deactivated': rules_deactivated, 'total': len(GAME_RULES)},
             'reference_builds': {'created': builds_created, 'updated': builds_updated,
                                  'total': len(REFERENCE_BUILDS)},
         }
@@ -462,8 +476,8 @@ def cmd_rag_seed(args):
         else:
             mode = 'DRY-RUN: посчитано, не записано' if args.dry_run else 'Записано'
             print(f'{mode}:')
-            print(f"  game_rule: +{rules_created} создано, {rules_updated} обновлено "
-                  f"(всего {len(GAME_RULES)})")
+            print(f"  game_rule: +{rules_created} создано, {rules_updated} обновлено, "
+                  f"{rules_deactivated} погашено (всего в сиде {len(GAME_RULES)})")
             print(f"  reference_build: +{builds_created} создано, {builds_updated} "
                   f"обновлено (всего {len(REFERENCE_BUILDS)})")
 

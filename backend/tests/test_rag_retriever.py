@@ -382,3 +382,43 @@ class TestRerankerService:
         from shared.services.reranker import RerankerService
 
         assert RerankerService().rerank('запрос', [], top_n=5) == []
+
+
+class BrokenEmbedder(FakeEmbedder):
+    """Эмбеддер, который не может загрузиться — как на проде без torch."""
+
+    def __init__(self):
+        super().__init__()
+        self.attempts = 0
+
+    def encode_query(self, query):
+        self.attempts += 1
+        raise RuntimeError('sentence-transformers не установлен')
+
+
+class TestTextOnlyFallback:
+    """Без модели поиск обязан работать по тексту, а не падать целиком.
+
+    Прод-образ собран без torch (он в requirements-ml.txt), поэтому
+    embedding-модели там нет. Раньше `retrieve` падал на первом же вызове
+    эмбеддера, и советник оставался без правил вовсе — при том что
+    полнотекстовый индекс умеет искать по тем же чанкам.
+    """
+
+    def test_retrieve_falls_back_to_text_search(self, ctx):
+        _add_doc('game_rule', 'Сеты дают бонус ступенями за надетые вещи',
+                 source_id=901)
+        broken = BrokenEmbedder()
+        retriever = RagRetriever(embedder=broken)
+
+        hits = retriever.retrieve('сеты бонус', current_user_id=None,
+                                  collections=['game_rule'])
+
+        assert hits, 'полнотекстовый поиск обязан что-то найти'
+        assert retriever.vector_available is False
+        assert broken.attempts == 1, 'после первого сбоя модель не дёргаем'
+
+        # Второй вызов не должен снова пытаться загрузить модель.
+        retriever.retrieve('сеты бонус', current_user_id=None,
+                           collections=['game_rule'])
+        assert broken.attempts == 1

@@ -19,6 +19,9 @@ from shared.rbac import register_feature
 register_feature('tracks', [
     PermDef('read', 'Просмотр треков', 'GET /api/tracks'),
     PermDef('write', 'Генерация/обновление треков', 'POST/PUT/DELETE /api/tracks/*'),
+    # Отдельное право на советника: он тратит квоту и деньги на модель, поэтому
+    # «читать трек» и «просить ИИ-разбор» — не одно и то же.
+    PermDef('ai', 'AI-разбор трека', 'POST /api/tracks/<id>/ai-analyze'),
 ])
 
 
@@ -217,6 +220,146 @@ def re_evaluate_track(track_id):
         'power_gap': power_gap,
         'total_progress': track.total_progress,
     })
+
+
+@tracks_bp.route('/api/tracks/<int:track_id>/ai-analyze', methods=['POST'])
+@require_permission('tracks', 'ai')
+def ai_analyze_track(track_id):
+    """AI-разбор трека: навык `compare-to-target` через SkillRunner.
+
+    Квота тратится **до** вызова модели: попытка — это запрос, а не удачный
+    ответ. Отказ по лимиту в журнал пишется как `denied`, но квоту не
+    расходует (это делает `quota_service`), иначе один упёршийся в лимит
+    пользователь «съедал» бы её отказами.
+    """
+    from shared.services import quota_service
+    from shared.services.skill_runner import get_skill_runner
+
+    track, error = _load_user_track(track_id)
+    if error:
+        return error
+
+    user = g.current_user
+    decision = quota_service.check_and_consume(
+        quota_service.FEATURE_AI_ADVISOR, user_id=user.id,
+        action='ai_analyze', meta={'track_id': track.id},
+        target_type='track', target_id=track.id,
+    )
+    if not decision.allowed:
+        payload = {'error': decision.message or 'Квота исчерпана',
+                   'quota': decision.to_dict()}
+        status = 503 if decision.reason == 'feature_disabled' else 429
+        return jsonify(payload), status
+
+    if not track.target_snapshot:
+        return jsonify({'error': 'Трек без замороженного таргета (legacy) — '
+                                 'пересоздайте трек'}), 409
+    source = _track_source(track, request.json or {})
+    if source is None:
+        return jsonify({'error': 'Нет данных персонажа: передайте character_data '
+                                 'или создайте трек заново'}), 400
+    target = json.loads(track.target_snapshot) if isinstance(track.target_snapshot, str) \
+        else track.target_snapshot
+
+    skill = _ensure_compare_skill()
+    params = {
+        'target_nick': track.character_nick or '',
+        'task': (request.json or {}).get('question') or '',
+        'track_id': track.id,
+    }
+
+    run = get_skill_runner().run(
+        skill, params, current_user_id=user.id,
+        source_character=source, target_character=target,
+    )
+
+    # Исход фиксируется в журнале отдельной записью: «ответ получен» и «ответ
+    # подменён fallback'ом» — разные события, и по одному расходу их не различить.
+    quota_service.record_outcome(
+        quota_service.FEATURE_AI_ADVISOR, user_id=user.id, action='ai_analyze',
+        outcome='fallback' if run.output_data.get('fallback') else 'ok',
+        meta={'track_id': track.id, 'run_id': run.id,
+              'retrieved': run.rag_meta.get('retrieved_count', 0)},
+        target_type='track', target_id=track.id,
+    )
+
+    output = run.output_data or {}
+    return jsonify({
+        'run_id': run.id,
+        'skill': skill.slug,
+        'summary': output.get('summary', ''),
+        'steps': output.get('steps', []),
+        'phases': output.get('phases', []),
+        'power_gap': output.get('power_gap', 0.0),
+        'fallback': bool(output.get('fallback')),
+        'fallback_reason': output.get('fallback_reason'),
+        'references': run.rag_refs or [],
+        'rag_meta': run.rag_meta or {},
+        'quota': decision.to_dict(),
+    })
+
+
+def _track_source(track, body):
+    """Персонаж пользователя: из тела запроса либо из снапшота трека."""
+    candidate = body.get('character_data') or body.get('source')
+    if isinstance(candidate, dict) and candidate:
+        return candidate
+    if not track.source_snapshot:
+        return None
+    return json.loads(track.source_snapshot) if isinstance(track.source_snapshot, str) \
+        else track.source_snapshot
+
+
+COMPARE_SKILL_SLUG = 'compare-to-target'
+
+
+def _ensure_compare_skill():
+    """Навык сравнения с целью; создаётся при первом обращении.
+
+    Альтернатива — миграция с сидом навыка, но тогда текст промта живёт в
+    миграции и правится только новой миграцией. Здесь промт рядом с кодом,
+    который его исполняет, а повторный вызов ничего не дублирует.
+    """
+    from shared.models.skill import Skill
+
+    skill = Skill.query.filter_by(slug=COMPARE_SKILL_SLUG).first()
+    if skill:
+        return skill
+    skill = Skill(
+        slug=COMPARE_SKILL_SLUG,
+        name='Сравнение с целью',
+        description='Разбор трека: что даёт наибольший прирост до цели',
+        input_schema={
+            'type': 'object',
+            'required': ['target_nick'],
+            'properties': {
+                'target_nick': {'type': 'string'},
+                'task': {'type': 'string'},
+                'track_id': {'type': 'integer'},
+            },
+        },
+        output_schema={
+            'type': 'object',
+            'required': ['summary', 'steps'],
+            'properties': {
+                'summary': {'type': 'string'},
+                'steps': {'type': 'array'},
+                'phases': {'type': 'array'},
+                'power_gap': {'type': 'number'},
+            },
+        },
+        prompt_template='Сравни персонажа с целью и объясни, что даёт '
+                        'наибольший прирост; опирайся на правила игры из контекста.',
+        rag_collections=['game_rule', 'reference_build', 'character_snapshot',
+                         'snapshot_equipment', 'improvement_track'],
+        rag_top_k=5,
+        is_system=True,
+        is_public=True,
+        approved_by_admin=True,
+    )
+    db.session.add(skill)
+    db.session.commit()
+    return skill
 
 
 @tracks_bp.route('/api/tracks/<int:track_id>/step/<step_id>', methods=['PUT'])

@@ -487,6 +487,56 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /api/tracks/{track_id}/ai-analyze:
+    post:
+      summary: AI analysis of a track
+      description: |
+        Runs the `compare-to-target` skill through SkillRunner: validates input,
+        retrieves RAG context, asks the LLM, validates the answer and falls back
+        to the deterministic track_engine when the model is unavailable or returns
+        an answer outside the skill's output schema.
+
+        Every call consumes `ai_advisor` quota before the model is invoked.
+        The answer always contains `references` ("на основе чего") and `fallback`.
+      tags:
+        - Tracks
+      parameters:
+        - name: track_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                character_data:
+                  type: object
+                  description: Fresh processed source character; defaults to the track snapshot
+                question:
+                  type: string
+                  description: Free-form question to pass into the prompt
+      responses:
+        "200":
+          description: |
+            {run_id, skill, summary, steps, phases, power_gap, fallback,
+             fallback_reason, references[], rag_meta, quota}
+        "400":
+          description: Track has no source character data
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Legacy track without a frozen target snapshot
+        "429":
+          description: AI advisor quota exhausted (payload contains `quota`)
+        "503":
+          description: Feature disabled by an administrator
+
   /api/tracks/{track_id}/step/{step_id}:
     put:
       summary: Update track step

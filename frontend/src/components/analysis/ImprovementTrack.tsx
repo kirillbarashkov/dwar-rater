@@ -9,6 +9,7 @@ import type { AnalysisResult } from '../../types/character';
 import type { ScenarioSummary } from '../../types/scenario';
 import type { Snapshot } from '../../types/snapshot';
 import { getScenarios } from '../../api/scenarios';
+import { AIAdvisorPanel } from './AIAdvisorPanel';
 import './ImprovementTrack.css';
 
 interface ImprovementTrackPanelProps {
@@ -597,6 +598,8 @@ export function ImprovementTrackPanel({ character }: ImprovementTrackPanelProps)
         <SummaryCard title="Source" summary={track.source_summary} />
         <SummaryCard title="Target" summary={track.target_summary} />
       </div>
+
+      <AIAdvisorPanel trackId={track.id} />
 
       {resyncNotice && <div className="it-resync-notice">{resyncNotice}</div>}
 
