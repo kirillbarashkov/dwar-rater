@@ -152,7 +152,7 @@ GET /api/admin/usage/events # журнал попыток (постраничн�
 |---|---|
 | Механика квоты (окно, отказы, приоритеты) | `bash scripts/run_backend_tests.sh "tests/test_feature_quota.py"` |
 | Эндпоинты и RBAC | `bash scripts/run_backend_tests.sh "tests/test_quota_api.py"` |
-| Живой API на поднятом стенде | `python scripts/smoke_quota.py` — логин, установка лимита, чтение, RBAC, уборка |
+| Живой API на поднятом стенде | `python scripts/smoke_quota.py --token "$(…dev-smoke-token.sh)"` или `--user admin` (пароль через `getpass`) — чтение лимитов, установка, RBAC, уборка. Пароль в `.env`/окружении скрипт не читает намеренно; открытый `http` — только для локального стенда |
 | Поведение лимита на живом коде | `python scripts/verify_quota_enforcement.py` — 16 проверок |
 | Живой вызов LLM | `python scripts/probe_llm.py` — один настоящий запрос к OpenCode Go |
 

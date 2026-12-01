@@ -1,25 +1,47 @@
-"""Смоук эндпоинтов квот на живом стенде.
+"""Smoke-проверка админ-эндпоинтов квот на ЖИВОМ стенде.
 
-Проверяет реальный путь: логин → установка лимита → чтение → расход.
-Работает против поднятого dev-Docker (backend на 127.0.0.1:5000).
+Проверяет реальный путь по HTTP: логин → чтение лимитов → установка →
+сводка расхода → журнал → лимит сессий → RBAC → уборка.
 
-Запуск:
-    python scripts/smoke_quota.py
-    python scripts/smoke_quota.py --url http://127.0.0.1:5000
+Юнит-тесты доказывают форму ответа; этот скрипт доказывает, что эндпоинты
+живут в приложении и права работают.
 
-Нужен админ. Логин/пароль берутся из окружения (ADMIN_USER/ADMIN_PASS),
-иначе из .env в корне репозитория.
+Запуск (из корня репозитория dwar-rater):
+
+    # без интерактива: токен создаётся в БД и передаётся аргументом
+    TOKEN=$(scripts/dev-smoke-token.sh create smoke-quota 1 | sed -n 's/.*Bearer //p' | cut -d' ' -f1)
+    python scripts/smoke_quota.py --token "$TOKEN"
+
+    # с проверкой самого логина: пароль спрашивается с терминала
+    python scripts/smoke_quota.py --user admin
+
+    # адрес по умолчанию — локальный dev-стенд
+    python scripts/smoke_quota.py --url http://127.0.0.1:5000 --user admin
+
+## Про учётные данные
+
+Скрипт намеренно не читает переменные окружения и не разбирает `.env`:
+пароль либо спрашивается через `getpass` (в argv и в истории команд его нет),
+либо не нужен вовсе — приходит готовый токен.
+
+http-схема принимается только для локального стенда (127.0.0.1, localhost,
+::1); для любого другого адреса нужна https. Раньше проверки не было, и
+`--url` с чужим адресом отправил бы пароль открытым текстом.
 """
 
 import argparse
+import getpass
 import json
-import os
 import sys
 import urllib.error
 import urllib.request
+from urllib.parse import urlparse
 
 DEFAULT_URL = 'http://127.0.0.1:5000'
 FEATURE = 'ai_advisor'
+
+#: Хосты, для которых открытый http допустим: учётные данные не покидают машину.
+LOCAL_HOSTS = {'127.0.0.1', 'localhost', '::1'}
 
 _failures = []
 
@@ -30,6 +52,18 @@ def _check(name, condition, detail=''):
     if not condition:
         _failures.append(name)
     return condition
+
+
+def _require_safe_transport(base):
+    """Пароль админа не должен уйти открытым текстом на чужой хост."""
+    parsed = urlparse(base)
+    if parsed.scheme == 'https':
+        return
+    if parsed.scheme == 'http' and parsed.hostname in LOCAL_HOSTS:
+        return
+    raise SystemExit(
+        f'Отказ: {base} — пароль админа пошёл бы открытым текстом. '
+        'Укажите https:// или локальный стенд (127.0.0.1, localhost).')
 
 
 def _request(method, url, token=None, body=None):
@@ -55,47 +89,37 @@ def _request(method, url, token=None, body=None):
             return err.code, raw
 
 
-def _load_credentials():
-    """Берёт ADMIN_USER/ADMIN_PASS из окружения, иначе из .env."""
-    user = os.environ.get('ADMIN_USER')
-    password = os.environ.get('ADMIN_PASS')
-    if user and password:
-        return user, password
-
-    env_path = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '.env')
-    if not os.path.exists(env_path):
-        return None, None
-
-    found = {}
-    with open(env_path, encoding='utf-8') as fh:
-        for line in fh:
-            line = line.strip()
-            if not line or line.startswith('#') or '=' not in line:
-                continue
-            key, _, value = line.partition('=')
-            found[key.strip()] = value.strip()
-    return found.get('ADMIN_USER'), found.get('ADMIN_PASS')
+def _login(base, user):
+    """Логин админом: пароль спрашивается с терминала и в argv не попадает."""
+    password = getpass.getpass(f'Пароль {user}: ')
+    status, data = _request('POST', f'{base}/api/auth/login',
+                            body={'username': user, 'password': password})
+    if not _check('логин админа', status == 200 and isinstance(data, dict)
+                  and 'token' in data, f'HTTP {status}'):
+        return None
+    return data['token']
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--url', default=DEFAULT_URL)
+    parser.add_argument('--token', help='готовый Bearer-токен (без логина)')
+    parser.add_argument('--user', help='логин админа; пароль спросит с терминала')
     args = parser.parse_args()
     base = args.url.rstrip('/')
 
-    admin_user, admin_pass = _load_credentials()
-    if not admin_user or not admin_pass:
-        print('Не найдены ADMIN_USER/ADMIN_PASS (окружение или .env)')
-        return 2
+    _require_safe_transport(base)
 
-    # 1. Логин
-    status, data = _request('POST', f'{base}/api/auth/login',
-                            body={'username': admin_user, 'password': admin_pass})
-    if not _check('логин админа', status == 200 and isinstance(data, dict)
-                  and 'token' in data, f'HTTP {status}'):
-        return 1
-    token = data['token']
+    if args.token:
+        token = args.token
+    elif args.user:
+        token = _login(base, args.user)
+        if token is None:
+            return 1
+    else:
+        print('Нужен --token (готовый токен) или --user (логин админа).\n'
+              'Токен для dev-стенда: scripts/dev-smoke-token.sh create')
+        return 2
 
     # 2. Список лимитов
     status, data = _request('GET', f'{base}/api/admin/quotas', token=token)
@@ -104,14 +128,17 @@ def main():
         features = [f['name'] for f in data.get('features', [])]
         _check('фича ai_advisor доступна для настройки',
                FEATURE in features, str(features))
+        _check('ответ содержит effective (действующий лимит)',
+               'effective' in data)
 
     # 3. Установка лимита
-    status, data = _request('PUT', f'{base}/api/admin/quotas', token=token, body={
-        'feature': FEATURE,
-        'limit_value': 3,
-        'window_seconds': 3600,
-        'description': 'смоук: 3 запроса в час',
-    })
+    status, data = _request('PUT', f'{base}/api/admin/quotas', token=token,
+                             body={
+                                 'feature': FEATURE,
+                                 'limit_value': 3,
+                                 'window_seconds': 3600,
+                                 'description': 'смоук: 3 запроса в час',
+                             })
     _check('PUT /api/admin/quotas', status == 200, f'HTTP {status}')
     quota_id = data.get('quota', {}).get('id') if status == 200 else None
 
@@ -129,11 +156,13 @@ def main():
         _check('сводка содержит totals', 'totals' in data)
 
     # 6. Журнал событий
-    status, data = _request('GET', f'{base}/api/admin/usage/events', token=token)
+    status, data = _request('GET', f'{base}/api/admin/usage/events',
+                             token=token)
     _check('GET /api/admin/usage/events', status == 200, f'HTTP {status}')
 
     # 7. Лимит сессий
-    status, data = _request('GET', f'{base}/api/admin/sessions/quota', token=token)
+    status, data = _request('GET', f'{base}/api/admin/sessions/quota',
+                             token=token)
     _check('GET /api/admin/sessions/quota', status == 200, f'HTTP {status}')
 
     # 8. RBAC: без токена — 401
@@ -143,8 +172,9 @@ def main():
     # 9. Уборка: снять лимит
     if quota_id:
         status, _ = _request('DELETE', f'{base}/api/admin/quotas/{quota_id}',
-                              token=token)
-        _check('DELETE /api/admin/quotas/{id}', status == 200, f'HTTP {status}')
+                             token=token)
+        _check('DELETE /api/admin/quotas/{id}', status == 200,
+               f'HTTP {status}')
 
     print()
     if _failures:

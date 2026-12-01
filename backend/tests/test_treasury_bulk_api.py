@@ -119,23 +119,29 @@ def test_preview_classifies_every_pair(app, client, treasurer_headers):
         closes=[(month, year)],
     )
 
-    body = _preview(
-        client,
-        treasurer_headers,
-        nicks=['Alpha', 'Ghost'],
-        months=[month, future_month],
-        year=year,
-    ).get_json()
-
-    items = {(i['nick'], i['month']): i for i in body['items']}
+    items = {(i['nick'], i['month']): i for i in _preview(
+        client, treasurer_headers, nicks=['Alpha', 'Ghost'],
+        months=[month], year=year).get_json()['items']}
     # A closed month is a refusal for EVERY nick in it — it outranks both the
     # roster check and the "month has not started" check.
     assert items[('Alpha', month)]['reason'] == 'month_closed'
     assert items[('Ghost', month)]['reason'] == 'month_closed'
-    assert items[('Alpha', future_month)]['reason'] == 'future_month'
-    assert items[('Ghost', future_month)]['reason'] == 'future_month'
-    assert body['totals'] == {'pairs': 4, 'create': 0, 'skip': 0, 'blocked': 4}
-    assert body['by_reason'] == {'month_closed': 2, 'future_month': 2}
+
+    # One request carries a single year, so a future month that falls into the
+    # next year (December → January) has to be asked for separately, otherwise
+    # the planner sees a date in the past and stays silent.
+    future = _preview(
+        client,
+        treasurer_headers,
+        nicks=['Alpha', 'Ghost'],
+        months=[future_month],
+        year=future_year,
+    ).get_json()
+    future_items = {(i['nick'], i['month']): i for i in future['items']}
+    assert future_items[('Alpha', future_month)]['reason'] == 'future_month'
+    assert future_items[('Ghost', future_month)]['reason'] == 'future_month'
+    assert future['totals'] == {'pairs': 2, 'create': 0, 'skip': 0, 'blocked': 2}
+    assert future['by_reason'] == {'future_month': 2}
 
 
 def test_a_zero_amount_override_is_skipped_as_no_norm(app, client, treasurer_headers):
