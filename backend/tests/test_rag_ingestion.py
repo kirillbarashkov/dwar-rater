@@ -228,6 +228,50 @@ class TestChunkGameRule:
         assert chunks[0]['is_public'] is True
 
 
+class TestPruneStaleChunks:
+    """Погашенное правило не должно оставаться в индексе и находиться поиском."""
+
+    def test_prune_removes_chunks_of_deactivated_rule(self, ctx, ingestion):
+        active = GameRule(category='rune', title='Закалка', content='Шаг даёт прирост')
+        gone = GameRule(category='rune', title='Устаревшее', content='Старый текст')
+        db.session.add_all([active, gone])
+        db.session.commit()
+
+        ingestion.upsert('game_rule', active.id,
+                         ingestion._chunk_game_rule(active.id))
+        ingestion.upsert('game_rule', gone.id,
+                         ingestion._chunk_game_rule(gone.id))
+        assert RagDocument.query.filter_by(collection='game_rule').count() == 2
+
+        # Правило погасили: чанкер его больше не отдаёт, и в наборе его нет.
+        gone.is_active = False
+        db.session.commit()
+        assert ingestion._chunk_game_rule(gone.id) == []
+
+        removed = ingestion.prune_collection('game_rule', {active.id})
+
+        assert removed == 1
+        left = RagDocument.query.filter_by(collection='game_rule').all()
+        assert [d.source_id for d in left] == [active.id]
+
+    def test_prune_keeps_other_collections(self, ctx, ingestion):
+        snap = _make_snapshot()
+        docs = ingestion._chunk_snapshot_equipment(snap.id)
+        ingestion.upsert('snapshot_equipment', snap.id, docs)
+
+        rule = GameRule(category='rune', title='Закалка', content='Шаг даёт прирост')
+        db.session.add(rule)
+        db.session.commit()
+        ingestion.upsert('game_rule', rule.id,
+                         ingestion._chunk_game_rule(rule.id))
+
+        ingestion.prune_collection('game_rule', set())
+
+        assert RagDocument.query.filter_by(collection='game_rule').count() == 0
+        assert RagDocument.query.filter_by(
+            collection='snapshot_equipment').count() == len(docs)
+
+
 class TestUpsert:
     def test_upsert_is_idempotent(self, ctx, ingestion):
         snap = _make_snapshot()

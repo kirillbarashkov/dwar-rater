@@ -182,6 +182,30 @@ class RagIngestionService:
         ).delete(synchronize_session=False)
         db.session.commit()
 
+    def prune_collection(self, collection, keep_ids):
+        """Удалить чанки источников, которых больше нет в наборе.
+
+        `upsert` перезаписывает только те источники, которые пришли в прогоне.
+        Если источник исчез из данных (удалённый снапшот, погашенное правило),
+        его старые чанки остаются в индексе и продолжают находиться поиском —
+        советник цитирует то, чего в базе уже нет. Поэтому после обхода
+        коллекции всё, чего в наборе не было, вычищается.
+
+        `keep_ids` — идентификаторы, которые в этом прогоне обработаны. Пустой
+        набор означает «источников не осталось вовсе», и коллекция чистится
+        целиком.
+        """
+        query = RagDocument.query.filter(RagDocument.collection == collection)
+        keep = [int(i) for i in keep_ids]
+        if keep:
+            query = query.filter(~RagDocument.source_id.in_(keep))
+        deleted = query.delete(synchronize_session=False)
+        db.session.commit()
+        if deleted:
+            logger.info('RAG: %s — удалено %d осиротевших чанков', collection,
+                        deleted)
+        return deleted
+
     # --- загрузка исходных данных ---
 
     def _load_processed_json(self, snapshot_id):

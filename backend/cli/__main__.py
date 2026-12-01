@@ -331,11 +331,18 @@ def cmd_rag_backfill(args):
                 chunks += len(docs)
                 if not args.dry_run:
                     ingestion.upsert(collection, source_id, docs)
+            # Источники, которые чанкер пропустил (погашенное правило,
+            # удалённый снапшот), в индекс не попадут — но их старые чанки
+            # остались бы и находились поиском. Чистим по факту обхода.
+            stale = 0
+            if not args.dry_run:
+                stale = ingestion.prune_collection(collection, set(ids))
             total_chunks += chunks
             per_collection.append({
                 'collection': collection,
                 'sources': len(ids),
                 'chunks': chunks,
+                'stale_removed': stale,
             })
 
         result = {
@@ -349,8 +356,10 @@ def cmd_rag_backfill(args):
             mode = 'DRY-RUN: посчитано, не записано' if args.dry_run else 'Записано'
             print(f'{mode}. Всего чанков: {total_chunks}\n')
             for c in per_collection:
+                tail = (f", осиротевших снято: {c['stale_removed']}"
+                        if c.get('stale_removed') else '')
                 print(f"  {c['collection']}: {c['chunks']} чанков "
-                      f"из {c['sources']} источников")
+                      f"из {c['sources']} источников{tail}")
 
 
 def cmd_rag_crawl(args):
